@@ -1,0 +1,182 @@
+import { createServer } from 'node:http';
+import { randomBytes, randomInt } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createContext, runInContext } from 'node:vm';
+import { applyAction, activeSeat } from './actions.mjs';
+
+const files = new Map([
+  ['/', [readFileSync(new URL('./index.html', import.meta.url)), 'text/html; charset=utf-8']],
+  ['/online.js', [readFileSync(new URL('./online.js', import.meta.url)), 'text/javascript; charset=utf-8']]
+]);
+const engineScripts = [...files.get('/')[0].toString().matchAll(/<script>([\s\S]*?)<\/script>/g)];
+const context = createContext({ random: () => randomInt(0x1000000) / 0x1000000 });
+runInContext('Math.random = random;', context);
+for (const script of engineScripts.slice(1, 5)) runInContext(script[1], context);
+const G = context.Nzaroth;
+if (!G?.pvp || !G?.tower) throw Error('No se pudo cargar el motor de Orvendral.');
+
+const roomDir = resolve(process.env.ORVENDRAL_DATA_DIR || './partidas');
+mkdirSync(roomDir, { recursive: true, mode: 0o700 });
+const framePolicy = "frame-ancestors 'self' https://thelastrain.jimdofree.com";
+const codePattern = /^[A-F0-9]{10}$/;
+
+class RequestError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+function save(room) {
+  const path = resolve(roomDir, room.code + '.json');
+  writeFileSync(path + '.tmp', JSON.stringify(room), { mode: 0o600 });
+  renameSync(path + '.tmp', path);
+}
+
+function load(code) {
+  if (!codePattern.test(code)) throw new RequestError(404, 'Sala no encontrada.');
+  try { return JSON.parse(readFileSync(resolve(roomDir, code + '.json'), 'utf8')); }
+  catch (err) {
+    if (err.code === 'ENOENT') throw new RequestError(404, 'Sala no encontrada.');
+    throw err;
+  }
+}
+
+function publicState(state, seat) {
+  const view = structuredClone(state);
+  // Conserva el tamaño del mazo para la interfaz. El orden y las criaturas futuras quedan en el servidor.
+  view.deck.fill(null);
+  delete view.creatureBag;
+  if (view.mode === 'pvp') {
+    for (const [i, player] of view.players.entries()) {
+      if (i !== seat) {
+        player.inv = [];
+        player.reserve = [];
+        player.hand = [];
+      }
+    }
+    // El diario original puede revelar qué objetos obtuvo otro jugador.
+    view.log = [];
+  }
+  if (view.active !== seat) view.pending = [];
+  if (view.battle?.type === 'pvp') {
+    delete view.battle.commits;
+    view.battle.viewer = seat;
+    if (!view.battle.participants.includes(seat)) view.battle.rolls = {};
+  } else if (view.battle && view.active !== seat) {
+    view.battle.roll = [];
+    view.lastRoll = [];
+  }
+  return view;
+}
+
+function publicRoom(room, seat) {
+  return {
+    code: room.code, seat, revision: room.revision, mode: room.mode,
+    members: room.members.map(({ name, hero }) => ({ name, hero })),
+    state: room.state ? publicState(room.state, seat) : null
+  };
+}
+
+function member(body) {
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name || name.length > 32) throw new RequestError(400, 'Escribe un nombre de hasta 32 caracteres.');
+  if (!Object.hasOwn(G.HEROES, body.hero)) throw new RequestError(400, 'Selecciona un héroe.');
+  return { name, hero: body.hero, token: randomBytes(32).toString('hex') };
+}
+
+async function readBody(req) {
+  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+    throw new RequestError(415, 'Se requiere JSON.');
+  }
+  let size = 0;
+  let body = '';
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 8192) throw new RequestError(413, 'La solicitud es demasiado grande.');
+    body += chunk;
+  }
+  try {
+    const value = JSON.parse(body);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {}
+  throw new RequestError(400, 'Solicitud inválida.');
+}
+
+function send(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer'
+  }).end(JSON.stringify(data));
+}
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    if (req.method === 'GET' && files.has(url.pathname)) {
+      const [bytes, type] = files.get(url.pathname);
+      res.writeHead(200, {
+        'Content-Type': type,
+        'Content-Security-Policy': framePolicy,
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff'
+      }).end(bytes);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true });
+    const route = /^\/api\/rooms(?:\/([A-F0-9]{10})(?:\/(join|start|action))?)?$/.exec(url.pathname);
+    if (!route) throw new RequestError(404, 'Ruta no encontrada.');
+    const [, code, endpoint] = route;
+    const post = req.method === 'POST';
+    if (!(post && (!code || endpoint)) && !(code && !endpoint && req.method === 'GET')) {
+      throw new RequestError(405, 'Método no permitido.');
+    }
+    // La lectura termina antes de cargar la sala, de modo que las mutaciones son secuenciales.
+    const body = post ? await readBody(req) : {};
+    if (!code) {
+      if (!['pve', 'pvp'].includes(body.mode)) throw new RequestError(400, 'Modo desconocido.');
+      const host = member(body);
+      const room = { code: randomBytes(5).toString('hex').toUpperCase(), mode: body.mode,
+        members: [host], revision: 1, state: null };
+      save(room);
+      return send(res, 201, { ...publicRoom(room, 0), token: host.token });
+    }
+    const room = load(code);
+    if (endpoint === 'join') {
+      if (room.state || room.members.length >= 4) throw new RequestError(409, 'La sala está llena o ya comenzó.');
+      const player = member(body);
+      if (room.members.some(entry => entry.hero === player.hero)) throw new RequestError(409, 'Ese héroe ya está ocupado.');
+      room.members.push(player);
+      room.revision++;
+      save(room);
+      return send(res, 200, { ...publicRoom(room, room.members.length - 1), token: player.token });
+    }
+    const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    const seat = room.members.findIndex(entry => entry.token === token);
+    if (seat < 0) throw new RequestError(401, 'Este dispositivo no tiene acceso a ese asiento.');
+    if (!endpoint) return send(res, 200, publicRoom(room, seat));
+    if (endpoint === 'start') {
+      if (seat !== 0) throw new RequestError(403, 'Solo el anfitrión puede comenzar.');
+      if (room.state || room.members.length < 2) throw new RequestError(409, 'Reúne al menos dos jugadores antes de comenzar.');
+      room.state = G.create(room.members.map(entry => entry.hero));
+      room.state.mode = room.mode;
+      room.state.players.forEach(player => { player.controller = 'human'; });
+    } else {
+      if (!room.state || room.state.winner !== null) throw new RequestError(409, 'La partida no está activa.');
+      if (activeSeat(room.state) !== seat) throw new RequestError(403, 'Espera tu turno.');
+      if (room.revision !== body.revision) throw new RequestError(409, 'El tablero cambió. Vuelve a intentar con la vista actualizada.');
+      try { applyAction(G, room.state, body); }
+      catch (err) { throw new RequestError(400, err.message); }
+    }
+    room.revision++;
+    save(room);
+    return send(res, 200, publicRoom(room, seat));
+  } catch (err) {
+    if (!(err instanceof RequestError)) console.error(err);
+    if (!res.destroyed && !res.headersSent) send(res, err.status || 500, { error: err.status ? err.message : 'Error del servidor.' });
+  }
+});
+
+const port = Number(process.env.PORT || 3000);
+server.listen(port, '0.0.0.0', () => console.log(`Orvendral escucha en el puerto ${server.address().port}`));

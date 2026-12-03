@@ -1835,7 +1835,7 @@ const advancedSetup=setupHTML;setupHTML=function(){const html=advancedSetup();re
 
 let wizardStep=1;
 const wizardRoster=setupRoster;setupRoster=function(){return wizardRoster().map(s=>s.controller==='ai'?{...s,hero:'random'}:s);};
-const HERO_PORTRAITS = false;
+const HERO_PORTRAITS = true;
 const heroRoles = {
   nahala:['🐾','Caza de criaturas'], branka:['⚒','Forja'],
   liria:['♫','Canto y maldiciones'], marek:['⚔','Movilidad y ataque'],

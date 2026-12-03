@@ -132,6 +132,32 @@ test('salas de Orvendral, turnos, privacidad PvP y reconexión tras reiniciar', 
       body:JSON.stringify(fields)
     });
   }
+  const accounts = [];
+  for (const username of ['Aurora','Bosque']) {
+    const response = await account('register',{username,password:'prueba-usuarios'});
+    assert.equal(response.status,200);
+    const profile = await response.json();
+    assert.equal(profile.lastSeat,null);
+    accounts.push(profile);
+  }
+  async function profileRequest(path,profile,body) {
+    return fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json','X-Orvendral-Session':profile.key},body:JSON.stringify(body)});
+  }
+  const creation = await profileRequest('/api/rooms',accounts[0],{mode:'pve',hero:'sira'});
+  assert.equal(creation.status,201);
+  const privateRoom = await creation.json();
+  const joining = await profileRequest('/api/rooms/'+privateRoom.code+'/join',accounts[1],{hero:'eren'});
+  assert.equal(joining.status,200);
+  const joined = await joining.json();
+  assert.deepEqual(joined.members.map(m=>m.name),['aurora','bosque']);
+  assert.notEqual(privateRoom.token,joined.token);
+  for (const [i,profile] of accounts.entries()) {
+    const resumed = await (await account('signin',{username:profile.name,password:'prueba-usuarios'})).json();
+    assert.equal(resumed.lastSeat.token,[privateRoom,joined][i].token);
+  }
+  assert.equal((await profileRequest('/api/account/logout',accounts[1],{})).status,200);
+  assert.equal((await profileRequest('/api/rooms',accounts[1],{mode:'pve',hero:'sira'})).status,401);
+
   const revisionBefore = current.revision;
   const waiting = seats.map(seat => http(three+'?after='+revisionBefore,seat.token));
   current = await http(three+'/action',trio.token,{action:'end',items:[],revision:revisionBefore});
@@ -218,4 +244,26 @@ test('2 contra 2: aliados, torres y victoria compartida', async () => {
   ally.cores = 2;
   G.deposit(game);
   assert.equal(game.winner, 0);
+});
+
+test('ataque en sala avanzada: derrotar a una criatura y elegir botín', async () => {
+  const {createContext, runInContext} = await import('node:vm');
+  const {applyAction} = await import('./actions.mjs');
+  const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  const context = createContext({});
+  for (const script of scripts.slice(1, 5)) runInContext(script[1], context);
+  const engine = context.Nzaroth;
+  const state = engine.create(['nahala','branka','sira'], undefined, 'pve');
+  engine.rules.initialize(state, true);
+  const cell = engine.cell(state, state.players[0].pos);
+  cell.monster = {kind:'mini', name:'Minijefe', alive:true, hp:1};
+  applyAction(engine, state, {action:'battle',items:[]});
+  applyAction(engine, state, {action:'attack',items:[]});
+  assert.equal(cell.monster.alive, false);
+  assert.equal(state.rewardChoice.owner, 0);
+  const remaining = state.rewardChoice.remaining;
+  state.players[0].inv = [];
+  applyAction(engine, state, {action:'rewardChoose',type:'sword',items:[]});
+  assert.equal(state.rewardChoice.remaining, remaining-1);
 });

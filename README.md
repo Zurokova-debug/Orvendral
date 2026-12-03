@@ -2,6 +2,10 @@
 
 Esta carpeta contiene la versión 0.56 de **Orvendral: La primera expedición**, integrada con salas multijugador, modo PvE y PvP, tutorial animado y tres tipos de mazmorra. Las salas aceptan de dos a cuatro jugadores; cada uno juega desde su propio dispositivo con un héroe diferente.
 
+## Cuentas en el menú principal
+
+Elija **Crear cuenta** antes de entrar en una sala, o **Iniciar sesión** si ya tiene una cuenta. Las cuentas anteriores usan el mismo nombre y contraseña. Al crear una sala o unirse con la sesión iniciada, el servidor guarda el asiento de ese usuario. **Volver a mi sala** recupera su último asiento. En un equipo compartido, use **Cerrar sesión** antes de cambiar de jugador. Después de reiniciar el servidor o de 24 horas, vuelva a identificarse para crear o unirse a otra sala.
+
 ## Probar en una computadora
 
 1. Extraiga el ZIP e instale Node.js 22 o posterior.

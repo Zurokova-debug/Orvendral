@@ -34,12 +34,28 @@ changes.setMaxListeners(0);
 const derive = promisify(scrypt);
 const accounts = resolve(roomDir, 'cuentas');
 mkdirSync(accounts, { recursive: true, mode: 0o700 });
+const sessions = new Map();
+function profileSession(req) {
+  const key = req.headers['x-orvendral-session'];
+  if (!key) return null;
+  const session = sessions.get(key);
+  if (!session || session.until <= Date.now()) throw new RequestError(401,'Vuelva a iniciar sesión.');
+  return session;
+}
+function rememberProfileRoom(session, room, seat) {
+  if (!session) return;
+  const path = resolve(accounts, session.id+'.json');
+  const record = JSON.parse(readFileSync(path,'utf8'));
+  writeFileSync(path+'.tmp',JSON.stringify({...record, code:room.code, seat}),{mode:0o600});
+  renameSync(path+'.tmp',path);
+}
 const attempts = new Map();
 setInterval(() => {
+  for (const [key, session] of sessions) if (session.until <= Date.now()) sessions.delete(key);
   for (const [key, bucket] of attempts) if (bucket.until <= Date.now()) attempts.delete(key);
 }, 60000).unref();
 
-async function accessAccount(req, res, link) {
+async function accessAccount(req, res, operation) {
   const body = await readBody(req);
   const name = typeof body.username === 'string' ? body.username.trim().normalize('NFKC').toLowerCase() : '';
   if (!name || name.length > 48 || typeof body.password !== 'string' ||
@@ -60,7 +76,26 @@ async function accessAccount(req, res, link) {
   const hash = await derive(body.password, salt, 64);
   if (record && !timingSafeEqual(Buffer.from(record.hash, 'hex'), hash))
     throw new RequestError(401, 'Nombre o contraseña incorrectos.');
-  if (link) {
+  if (operation === 'register' || operation === 'signin') {
+    if (operation === 'register') {
+      if (record) throw new RequestError(409,'Nombre de usuario no disponible.');
+      record = {salt,hash:hash.toString('hex')};
+      try { writeFileSync(path,JSON.stringify(record),{mode:0o600,flag:'wx'}); }
+      catch(err) { if (err.code === 'EEXIST') throw new RequestError(409,'Nombre de usuario no disponible.'); throw err; }
+    } else if (!record) throw new RequestError(401,'Nombre o contraseña incorrectos.');
+    const id = createHash('sha256').update(name).digest('hex');
+    const key = randomBytes(32).toString('hex');
+    let lastSeat = null;
+    if (record.code) {
+      try {
+        const room = load(record.code), player = room.members[record.seat];
+        if (player?.account === id) lastSeat = {code:room.code,token:player.token};
+      } catch(err) { if (err.status !== 404) throw err; }
+    }
+    sessions.set(key,{id,name,until:Date.now()+86400000});
+    return send(res,200,{name,key,lastSeat});
+  }
+  if (operation === 'link') {
     const room = load(body.code);
     const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     const seat = room.members.findIndex(entry => entry.token === token);
@@ -84,6 +119,7 @@ async function accessAccount(req, res, link) {
     return send(res,200,{ok:true});
   }
   if (!record) throw new RequestError(401,'Nombre o contraseña incorrectos.');
+  if (!record.code) throw new RequestError(409,'Inicie sesión en el menú principal para elegir una sala.');
   const room = load(record.code);
   const member = room.members[record.seat];
   if (member?.account !== createHash('sha256').update(name).digest('hex'))
@@ -211,8 +247,12 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true });
-    if (req.method === 'POST' && ['/api/account/link','/api/account/login'].includes(url.pathname))
-      return await accessAccount(req,res,url.pathname.endsWith('/link'));
+    if (req.method === 'POST' && url.pathname === '/api/account/logout') {
+      sessions.delete(req.headers['x-orvendral-session']);
+      return send(res,200,{ok:true});
+    }
+    const accountRoute = /^\/api\/account\/(link|login|signin|register)$/.exec(url.pathname);
+    if (req.method === 'POST' && accountRoute) return await accessAccount(req,res,accountRoute[1]);
     const route = /^\/api\/rooms(?:\/([A-F0-9]{10})(?:\/(join|start|action))?)?$/.exec(url.pathname);
     if (!route) throw new RequestError(404, 'Ruta no encontrada.');
     const [, code, endpoint] = route;
@@ -222,26 +262,37 @@ const server = createServer(async (req, res) => {
     }
     // La lectura termina antes de cargar la sala, de modo que las mutaciones son secuenciales.
     const body = post ? await readBody(req) : {};
+    const profile = profileSession(req);
+    if (profile && post) body.name = profile.name.slice(0,32);
     if (!code) {
       if (!['pve', 'pvp', 'teams'].includes(body.mode)) throw new RequestError(400, 'Modo desconocido.');
       const dungeon = ['build', 'hidden', 'prepared'].includes(body.dungeon) ? body.dungeon : 'build';
       let rules = ['classic', 'living', 'advanced'].includes(body.rules) ? body.rules : 'classic';
       if (body.mode !== 'pve' && rules === 'living') rules = 'classic';
       const host = member(body);
+      if (profile) host.account = profile.id;
       const room = { code: randomBytes(5).toString('hex').toUpperCase(), mode: body.mode === 'teams' ? 'pvp' : body.mode,
         settings: { dungeon, rules, teamPlay: body.mode === 'teams' },
         members: [host], revision: 1, state: null };
       save(room);
+      rememberProfileRoom(profile,room,0);
       return send(res, 201, { ...publicRoom(room, 0), token: host.token });
     }
     const room = load(code);
     if (endpoint === 'join') {
+      const existing = profile ? room.members.findIndex(m => m.account === profile.id) : -1;
+      if (existing >= 0) {
+        rememberProfileRoom(profile,room,existing);
+        return send(res,200,{...publicRoom(room,existing), token:room.members[existing].token});
+      }
       if (room.state || room.members.length >= 4) throw new RequestError(409, 'La sala está llena o ya comenzó.');
       const player = member(body);
       if (room.members.some(entry => entry.hero === player.hero)) throw new RequestError(409, 'Ese héroe ya está ocupado.');
+      if (profile) player.account = profile.id;
       room.members.push(player);
       room.revision++;
       save(room);
+      rememberProfileRoom(profile,room,room.members.length-1);
       return send(res, 200, { ...publicRoom(room, room.members.length - 1), token: player.token });
     }
     const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];

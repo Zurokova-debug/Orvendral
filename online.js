@@ -30,12 +30,23 @@ let pendingMove = null;
 let onlinePolling = false;
 let onlineProblem = '';
 
+let profile = null;
+try { profile = JSON.parse(sessionStorage.getItem('orvendral-profile')); } catch {}
+function storeProfile() {
+  try {
+    if (profile) sessionStorage.setItem('orvendral-profile', JSON.stringify(profile));
+    else sessionStorage.removeItem('orvendral-profile');
+  } catch {}
+}
+
 function storedSeat(code) {
+  if (profile) return profile.lastSeat?.code === code ? profile.lastSeat.token : null;
   try { return localStorage.getItem('orvendral-seat-' + code); }
   catch { return null; }
 }
 
 function rememberSeat(session) {
+  if (profile) { profile.lastSeat = session; storeProfile(); return; }
   try {
     localStorage.setItem('orvendral-seat-' + session.code, session.token);
     localStorage.setItem('orvendral-last-room', session.code);
@@ -45,12 +56,14 @@ function rememberSeat(session) {
 }
 
 function lastRoomCode() {
+  if (profile) return profile.lastSeat?.code || '';
   try { return localStorage.getItem('orvendral-last-room') || ''; }
   catch { return ''; }
 }
 
 async function roomRequest(path, body, session = onlineSession) {
   const headers = session ? { Authorization: 'Bearer ' + session.token } : {};
+  if (profile && body && (!path || path.endsWith('/join'))) headers['X-Orvendral-Session'] = profile.key;
   const options = { headers, cache: 'no-store', signal: AbortSignal.timeout(10000) };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -134,10 +147,10 @@ function renderOnlinePanel() {
   }
   const code = roomCodePattern.test(invitation) ? invitation : lastRoomCode();
   onlinePanel.innerHTML = `${heading}<p>Cree una sala privada o use el código que le compartieron.</p>
-    ${accountForm(false)}
+    ${profile?'':accountForm(false)}
     <form id="online-form">
       <label class="formlabel" for="online-name">Nombre de jugador</label>
-      <input id="online-name" name="name" maxlength="32" autocomplete="nickname">
+      <input id="online-name" name="name" maxlength="32" autocomplete="nickname" value="${esc(profile?.name || '')}" ${profile?'readonly':''}>
       <label class="formlabel" for="online-hero">Héroe</label>
       <select id="online-hero" name="hero">${Object.entries(G.HEROES).map(([id,hero])=>`<option value="${id}">${esc(hero.name)}</option>`).join('')}</select>
       <label class="formlabel" for="online-mode">Modo al crear la sala</label>
@@ -197,7 +210,7 @@ function enterOnline(session, room) {
 }
 
 function leaveOnline(keepSeat = false) {
-  if (!keepSeat) try { localStorage.removeItem('orvendral-last-room'); if (onlineRoom.linked) localStorage.removeItem('orvendral-seat-'+onlineSession.code); } catch {}
+  if (!keepSeat && !profile) try { localStorage.removeItem('orvendral-last-room'); if (onlineRoom.linked) localStorage.removeItem('orvendral-seat-'+onlineSession.code); } catch {}
   onlineSession = null; onlineRoom = null;
   state = onlineLocalState; onlineLocalState = null;
   delete window.orvendralOnlineSeat;
@@ -501,6 +514,9 @@ function showHome() {
   const resumeRoom = roomCodePattern.test(code) && (onlineSession || storedSeat(code));
   homeDialog.innerHTML = `<div class="home-banner"><img alt="Orvendral" src="${coverLogo}"></div>
     <h2 id="home-title">Menú principal</h2>
+    <div class="home-links">${profile
+      ? `<strong>${esc(profile.name)}</strong><button data-home="signout">Cerrar sesión</button>`
+      : '<button data-home="signin">Iniciar sesión</button><button data-home="register">Crear cuenta</button>'}</div>
     <div class="home-modes">
       <button data-home="pve"><strong>Expedición PvE</strong><small>Explore y combata criaturas.</small></button>
       <button data-home="pvp"><strong>Rivalidad PvP</strong><small>Duelos entre héroes y asedios.</small></button>
@@ -522,6 +538,29 @@ document.addEventListener('click', async event => {
   if (!button) return;
   const action = button.dataset.home;
   if (action === 'open') return showHome();
+  if (action === 'signin' || action === 'register') {
+    const register = action === 'register';
+    const label = register ? 'Crear cuenta' : 'Iniciar sesión';
+    homeDialog.innerHTML = `<h2 id="home-title">${label}</h2>
+      <form id="home-access" data-operation="${action}">
+      <label>Nombre de usuario<input name="username" required maxlength="48" autocomplete="username"></label>
+      <label>Contraseña<input type="password" name="password" required minlength="8" maxlength="128"
+        autocomplete="${register?'new-password':'current-password'}"></label>
+      ${register?'<small>Use al menos ocho caracteres.</small>':''}
+      <div class="home-links"><button type="submit" class="primary">${label}</button>
+      <button type="button" data-home="open">Volver</button></div><p role="status"></p></form>`;
+    homeDialog.querySelector('input').focus();
+    return;
+  }
+  if (action === 'signout') {
+    const key = profile.key;
+    if (onlineSession) leaveOnline(true);
+    profile = null;
+    storeProfile();
+    showHome();
+    await fetch('/api/account/logout',{method:'POST',headers:{'X-Orvendral-Session':key}}).catch(()=>{});
+    return;
+  }
   if (action === 'tutorial') return openExpeditionGuide();
   if (['pve','pvp','teams'].includes(action)) {
     homeMode = action;
@@ -558,6 +597,27 @@ document.addEventListener('click', async event => {
   modal = action === 'local' ? 'new' : null;
   if (action === 'local') { setupCombat = homeMode; wizardStep = 1; }
   render();
+});
+homeDialog.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id !== 'home-access') return;
+  event.preventDefault();
+  const submit = form.querySelector('[type=submit]');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    const response = await fetch('/api/account/'+form.dataset.operation,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'No se pudo acceder.');
+    if (!form.isConnected) return;
+    if (onlineSession) leaveOnline(true);
+    profile = data;
+    storeProfile();
+    showHome();
+  } catch(err) { form.querySelector('[role=status]').textContent = err.message; }
+  finally { submit.disabled = false; }
 });
 homeDialog.addEventListener('cancel',event => {
   event.preventDefault();

@@ -119,7 +119,7 @@ async function accountSubmit(form) {
 function renderOnlinePanel() {
   const heading = '<div class="eyebrow">Orvendral</div><h2 id="online-title">Jugar en línea</h2>';
   const error = `<p class="online-error" role="status">${esc(onlineProblem)}</p>`;
-  const back = '<button class="ghost" type="button" data-online="close">Cerrar</button>';
+  const back = '<button class="ghost" type="button" data-home="open">Inicio</button><button class="ghost" type="button" data-online="close">Cerrar</button>';
   if (onlineRoom) {
     const {code, members, seat, mode} = onlineRoom;
   onlinePanel.innerHTML = `${heading}<p>Código de sala <strong>${code}</strong> · ${mode.toUpperCase()} · ${onlineRoom.settings.dungeon} · ${onlineRoom.settings.rules}</p>
@@ -192,11 +192,12 @@ function enterOnline(session, room) {
   rememberSeat(session);
   clearTimeout(aiTimer);
   acceptRoom(room);
+  if (homeDialog.open) homeDialog.close();
   if (!room.state && !onlinePanel.open) showOnlinePanel();
 }
 
-function leaveOnline() {
-  try { localStorage.removeItem('orvendral-last-room'); if (onlineRoom.linked) localStorage.removeItem('orvendral-seat-'+onlineSession.code); } catch {}
+function leaveOnline(keepSeat = false) {
+  if (!keepSeat) try { localStorage.removeItem('orvendral-last-room'); if (onlineRoom.linked) localStorage.removeItem('orvendral-seat-'+onlineSession.code); } catch {}
   onlineSession = null; onlineRoom = null;
   state = onlineLocalState; onlineLocalState = null;
   delete window.orvendralOnlineSeat;
@@ -487,13 +488,90 @@ async function watchRoom() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollRoom(false); });
 window.addEventListener('online', () => void pollRoom(false));
+const homeDialog = document.createElement('dialog');
+homeDialog.id = 'orvendral-home';
+homeDialog.setAttribute('aria-labelledby','home-title');
+document.body.append(homeDialog);
+
+function showHome() {
+  if (onlinePanel.open) onlinePanel.close();
+  clearTimeout(aiTimer);
+  const local = onlineSession ? onlineLocalState : state;
+  const code = onlineSession?.code || lastRoomCode();
+  const resumeRoom = roomCodePattern.test(code) && (onlineSession || storedSeat(code));
+  homeDialog.innerHTML = `<div class="home-banner"><img alt="Orvendral" src="${coverLogo}"></div>
+    <h2 id="home-title">Menú principal</h2>
+    <div class="home-modes">
+      <button data-home="pve"><strong>Expedición PvE</strong><small>Explore y combata criaturas.</small></button>
+      <button data-home="pvp"><strong>Rivalidad PvP</strong><small>Duelos entre héroes y asedios.</small></button>
+      <button data-home="teams"><strong>2 contra 2</strong><small>Dos equipos comparten la victoria.</small></button>
+    </div><div class="home-links">
+      <button data-home="online">Salas en línea</button>
+      ${local?'<button data-home="resume-local">Continuar partida local</button>':''}
+      ${resumeRoom?'<button class="primary" data-home="resume-room">Volver a mi sala</button>':''}
+      <button class="ghost" data-home="tutorial">Tutorial animado</button>
+    </div><p role="status"></p>`;
+  homeDialog.querySelector('.home-banner').style.backgroundImage = `linear-gradient(#101a1480,#101a14bf),url("${coverArt}")`;
+  if (!homeDialog.open) homeDialog.showModal();
+}
+const scheduleFromBoard = scheduleAI;
+scheduleAI = function() { if (!homeDialog.open) scheduleFromBoard(); };
+let homeMode = null;
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-home]');
+  if (!button) return;
+  const action = button.dataset.home;
+  if (action === 'open') return showHome();
+  if (action === 'tutorial') return openExpeditionGuide();
+  if (['pve','pvp','teams'].includes(action)) {
+    homeMode = action;
+    const title = {pve:'Expedición PvE',pvp:'Rivalidad PvP',teams:'2 contra 2'}[action];
+    homeDialog.innerHTML = `<h2 id="home-title">${title}</h2><div class="home-links">
+      <button class="primary" data-home="local">Jugar en este dispositivo</button>
+      <button data-home="network">Jugar en línea</button>
+      <button class="ghost" data-home="open">Volver</button></div>`;
+    homeDialog.querySelector('button').focus();
+    return;
+  }
+  if (action === 'resume-room' && !onlineSession) {
+    const code = lastRoomCode(), session = {code,token:storedSeat(code)};
+    button.disabled = true;
+    try {
+      const room = await roomRequest('/'+code,undefined,session);
+      if (homeDialog.contains(button) && homeDialog.open) enterOnline(session,room);
+    } catch (err) { homeDialog.querySelector('[role=status]').textContent = err.message; }
+    finally { button.disabled = false; }
+    return;
+  }
+  homeDialog.close();
+  if (action === 'online' || action === 'network' || action === 'resume-room') {
+    if (action === 'network' && onlineSession) leaveOnline(true);
+    if (action !== 'resume-room' || !onlineRoom?.state) showOnlinePanel();
+    if (action === 'network' && !onlineRoom) {
+      const select = onlinePanel.querySelector('[name=mode]');
+      select.value = homeMode;
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    return;
+  }
+  if (onlineSession) leaveOnline(true);
+  modal = action === 'local' ? 'new' : null;
+  if (action === 'local') { setupCombat = homeMode; wizardStep = 1; }
+  render();
+});
+homeDialog.addEventListener('cancel',event => {
+  event.preventDefault();
+  showHome();
+});
 void watchRoom();
 render();
-const resumeCode = invitation || lastRoomCode();
-const resumeToken = roomCodePattern.test(resumeCode) && storedSeat(resumeCode);
-if (resumeToken) {
-  const session = {code:resumeCode, token:resumeToken};
-  roomRequest('/'+resumeCode, undefined, session).then(room => {
-    if (!onlineSession && !onlinePending) enterOnline(session,room);
-  }).catch(() => { if (invitation) showOnlinePanel(); });
-} else if (roomCodePattern.test(invitation)) showOnlinePanel();
+if (roomCodePattern.test(invitation)) {
+  const token = storedSeat(invitation);
+  showOnlinePanel();
+  if (token) {
+    const session = {code:invitation,token};
+    roomRequest('/'+invitation,undefined,session).then(room => {
+      if (onlinePanel.open && !onlineSession && !onlinePending) enterOnline(session,room);
+    }).catch(() => {});
+  }
+} else showHome();

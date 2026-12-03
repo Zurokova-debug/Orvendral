@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, createHash, scrypt, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { resolve } from 'node:path';
@@ -13,6 +13,14 @@ const files = new Map([
   ['/marcos.webp', [readFileSync(new URL('./marcos.webp', import.meta.url)), 'image/webp']],
   ['/online.js', [readFileSync(new URL('./online.js', import.meta.url)), 'text/javascript; charset=utf-8']]
 ]);
+const catalog = JSON.parse(readFileSync(new URL('./marcos.json', import.meta.url), 'utf8'));
+const designsByTier = {};
+for (const [id, design] of Object.entries(catalog)) {
+  (designsByTier[design.tier] ??= []).push(id);
+  if (!files.has(design.sheet)) {
+    files.set(design.sheet, [readFileSync(new URL('.' + design.sheet, import.meta.url)), 'image/webp']);
+  }
+}
 const engineScripts = [...files.get('/')[0].toString().matchAll(/<script>([\s\S]*?)<\/script>/g)];
 const context = createContext({ random: () => randomInt(0x1000000) / 0x1000000 });
 runInContext('Math.random = random;', context);
@@ -35,11 +43,21 @@ changes.setMaxListeners(0);
 const derive = promisify(scrypt);
 const accounts = resolve(roomDir, 'cuentas');
 mkdirSync(accounts, { recursive: true, mode: 0o700 });
-const sessions = new Map();
+const DAY = 86400000;
+const sessionDir = resolve(roomDir, 'sesiones');
+mkdirSync(sessionDir,{recursive:true,mode:0o700});
+function sessionPath(key) {
+  if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) throw new RequestError(401,'Vuelva a iniciar sesión.');
+  return resolve(sessionDir,createHash('sha256').update(key).digest('hex')+'.json');
+}
 function profileSession(req) {
   const key = req.headers['x-orvendral-session'];
   if (!key) return null;
-  const session = sessions.get(key);
+  const path = sessionPath(key);
+  let session;
+  try { session = JSON.parse(readFileSync(path,'utf8')); }
+  catch(err) { if (err.code !== 'ENOENT') throw err; }
+  if (session && session.until <= Date.now()) rmSync(path,{force:true});
   if (!session || session.until <= Date.now()) throw new RequestError(401,'Vuelva a iniciar sesión.');
   return session;
 }
@@ -67,10 +85,18 @@ async function managePortrait(req,res) {
   const path = resolve(accounts,session.id+'.json');
   const record = JSON.parse(readFileSync(path,'utf8'));
   const look = record.look || {hero:'nahala',frame:null,collection:[],lastRoll:null};
+  const now = Date.now();
+  const window = record.frameWindow?.resetAt > now ? record.frameWindow : {used:0,resetAt:0};
+  const clock = () => ({remaining:2-window.used,resetAt:window.resetAt,now});
   if (body) {
     if (body.action === 'roll') {
+      if (window.used >= 2) return send(res,429,{error:'Ya utilizó las dos tiradas.',clock:clock()});
+      if (!window.used) window.resetAt = now + DAY;
+      window.used++;
       const dice = [randomInt(1,7),randomInt(1,7)];
-      const frame = frameBySum[dice[0]+dice[1]];
+      const tier = frameBySum[dice[0]+dice[1]];
+      const pool = designsByTier[tier];
+      const frame = tier ? pool[randomInt(pool.length)] : null;
       look.lastRoll = {dice,frame};
       if (frame && !look.collection.includes(frame)) look.collection.push(frame);
     } else if (body.action === 'equip' && Object.hasOwn(G.HEROES,body.hero)
@@ -78,14 +104,13 @@ async function managePortrait(req,res) {
       look.hero = body.hero;
       look.frame = body.frame;
     } else throw new RequestError(400,'Seleccione un retrato y un marco obtenido.');
-    writeFileSync(path+'.tmp',JSON.stringify({...record,look}),{mode:0o600});
+    writeFileSync(path+'.tmp',JSON.stringify({...record,look,frameWindow:window}),{mode:0o600});
     renameSync(path+'.tmp',path);
   }
-  return send(res,200,{look,counts:frameCounts});
+  return send(res,200,{look,catalog,counts:frameCounts,clock:clock()});
 }
 const attempts = new Map();
 setInterval(() => {
-  for (const [key, session] of sessions) if (session.until <= Date.now()) sessions.delete(key);
   for (const [key, bucket] of attempts) if (bucket.until <= Date.now()) attempts.delete(key);
 }, 60000).unref();
 
@@ -126,7 +151,7 @@ async function accessAccount(req, res, operation) {
         if (player?.account === id) lastSeat = {code:room.code,token:player.token};
       } catch(err) { if (err.status !== 404) throw err; }
     }
-    sessions.set(key,{id,name,until:Date.now()+86400000});
+    writeFileSync(sessionPath(key),JSON.stringify({id,name,until:Date.now()+30*DAY}),{mode:0o600,flag:'wx'});
     return send(res,200,{name,key,lastSeat});
   }
   if (operation === 'link') {
@@ -282,10 +307,14 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true });
     if (req.method === 'POST' && url.pathname === '/api/account/logout') {
-      sessions.delete(req.headers['x-orvendral-session']);
+      if (req.headers['x-orvendral-session']) rmSync(sessionPath(req.headers['x-orvendral-session']),{force:true});
       return send(res,200,{ok:true});
     }
     if (url.pathname === '/api/profile' && ['GET','POST'].includes(req.method)) return await managePortrait(req,res);
+    if (req.method==='GET' && url.pathname==='/api/account/session') {
+      if (!profileSession(req)) throw new RequestError(401,'Vuelva a iniciar sesión.');
+      return send(res,200,{ok:true});
+    }
     const accountRoute = /^\/api\/account\/(link|login|signin|register)$/.exec(url.pathname);
     if (req.method === 'POST' && accountRoute) return await accessAccount(req,res,accountRoute[1]);
     const route = /^\/api\/rooms(?:\/([A-F0-9]{10})(?:\/(join|start|action))?)?$/.exec(url.pathname);

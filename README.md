@@ -4,7 +4,7 @@ Esta carpeta contiene la versión 0.56 de **Orvendral: La primera expedición**,
 
 ## Cuentas en el menú principal
 
-Elija **Crear cuenta** antes de entrar en una sala, o **Iniciar sesión** si ya tiene una cuenta. Las cuentas anteriores usan el mismo nombre y contraseña. Al crear una sala o unirse con la sesión iniciada, el servidor guarda el asiento de ese usuario. **Volver a mi sala** recupera su último asiento. En un equipo compartido, use **Cerrar sesión** antes de cambiar de jugador. Después de reiniciar el servidor o de 24 horas, vuelva a identificarse para crear o unirse a otra sala.
+Elija **Crear cuenta** antes de entrar en una sala, o **Iniciar sesión** si ya tiene una cuenta. Las cuentas anteriores usan el mismo nombre y contraseña. Al crear una sala o unirse con la sesión iniciada, el servidor guarda el asiento de ese usuario. **Volver a mi sala** recupera su último asiento. En un equipo compartido, use **Cerrar sesión** antes de cambiar de jugador. El navegador recuerda el acceso durante 30 días desde la identificación. Para conservar sesiones, cuentas, salas y tiradas al actualizar, monte un volumen persistente y mantenga ORVENDRAL_DATA_DIR apuntando al mismo directorio. Las sesiones anteriores a esta versión requieren identificarse una vez. Cada cuenta dispone de dos tiradas por período de 24 horas, contado desde su primera tirada.
 
 ## Probar en una computadora
 

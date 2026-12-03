@@ -31,11 +31,12 @@ let onlinePolling = false;
 let onlineProblem = '';
 
 let profile = null;
-try { profile = JSON.parse(sessionStorage.getItem('orvendral-profile')); } catch {}
+try { profile = JSON.parse(localStorage.getItem('orvendral-profile') || sessionStorage.getItem('orvendral-profile')); } catch {}
 function storeProfile() {
   try {
-    if (profile) sessionStorage.setItem('orvendral-profile', JSON.stringify(profile));
-    else sessionStorage.removeItem('orvendral-profile');
+    sessionStorage.removeItem('orvendral-profile');
+    if (profile) localStorage.setItem('orvendral-profile', JSON.stringify(profile));
+    else localStorage.removeItem('orvendral-profile');
   } catch {}
 }
 
@@ -494,14 +495,14 @@ function showHome() {
   homeDialog.querySelector('.home-banner').style.backgroundImage = `linear-gradient(#101a1480,#101a14bf),url("${coverArt}")`;
   if (!homeDialog.open) homeDialog.showModal();
 }
-const frameClips = {
-  gris:[20,140,285,675], azul:[305,140,259,694], violeta:[570,135,264,737],
-  cobre:[837,113,274,763], dorado:[1115,112,405,760]
-};
-function profilePreview(hero,frame) {
-  const overlay = frame ? `<svg aria-hidden="true" viewBox="${frameClips[frame].join(' ')}" preserveAspectRatio="none">
-    <image href="/marcos.webp" width="1536" height="1024"/></svg>` : '';
-  return `<div class="avatar-preview"><img src="${A[hero]}" alt="${esc(G.HEROES[hero].name)}">${overlay}</div>`;
+function frameLabel(design) {
+  return design.name + ' (' + design.tier + ')';
+}
+function profilePreview(hero, design) {
+  const overlay = design ? `<svg aria-hidden="true" viewBox="${design.clip.join(' ')}" preserveAspectRatio="none">
+    <image href="${design.sheet}" width="1536" height="1024"/></svg>` : '';
+  const proportion = design && design.sheet !== '/marcos.webp' ? ` style="aspect-ratio:${design.clip[2]}/${design.clip[3]}"` : '';
+  return `<div class="avatar-preview"${proportion}><img src="${A[hero]}" alt="${esc(G.HEROES[hero].name)}">${overlay}</div>`;
 }
 async function openPortraitProfile() {
   const key = profile.key;
@@ -511,24 +512,40 @@ async function openPortraitProfile() {
     const response = await fetch('/api/profile',{method:body?'POST':'GET',cache:'no-store',
       headers:{'X-Orvendral-Session':key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
     const data = await response.json();
-    if (!response.ok) throw Error(data.error || 'No se pudo abrir el perfil.');
+    if (!response.ok) { if (data.clock && pane.isConnected) updateClock(data.clock); throw Error(data.error || 'No se pudo abrir el perfil.'); }
     return data;
   }
-  function draw({look,counts},message='') {
+  let timer;
+  function updateClock(clock) {
+    clearInterval(timer);
+    const deadline = performance.now() + Math.max(0,clock.resetAt-clock.now);
+    const tick = () => {
+      if (!pane.isConnected) {clearInterval(timer);return;}
+      const seconds = Math.max(0,Math.ceil((deadline-performance.now())/1000));
+      const left = seconds ? clock.remaining : 2;
+      const time = [Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+      pane.querySelector('[data-frame-time]').textContent = 'Tiradas disponibles: '+left+' de 2.'+(seconds?' Se renuevan en '+time+'.':'');
+      pane.querySelector('[data-roll-frame]').disabled = left===0;
+      if (!seconds) clearInterval(timer);
+    };
+    timer=setInterval(tick,1000); tick();
+  }
+  function draw({look,catalog,counts,clock},message='') {
     if (!pane.isConnected) return;
     const roll = look.lastRoll;
     pane.innerHTML = `<h2 id="home-title">Perfil de ${esc(profile.name)}</h2>
-      <div class="profile-layout"><div id="avatar-sample">${profilePreview(look.hero,look.frame)}</div>
+      <div class="profile-layout"><div id="avatar-sample">${profilePreview(look.hero,catalog[look.frame])}</div>
       <form><fieldset class="hero-picker"><legend>Retrato</legend><div class="hero-grid">
       ${Object.entries(G.HEROES).map(([id,h])=>`<label class="hero-option"><input type="radio" name="portrait" value="${id}" ${id===look.hero?'checked':''}><span class="hero-face"><span class="hero-art" style="background-image:var(--portrait-${id})"></span><strong class="hero-caption">${esc(h.name)}</strong></span></label>`).join('')}
-      </div></fieldset><label>Marco <select name="frame"><option value="">Sin marco</option>${Object.keys(frameClips).filter(f=>look.collection.includes(f)).map(f=>`<option ${f===look.frame?'selected':''}>${f}</option>`).join('')}</select></label>
+      </div></fieldset><label>Marco <select name="frame"><option value="">Sin marco</option>${look.collection.filter(f=>catalog[f]).map(f=>`<option value="${f}" ${f===look.frame?'selected':''}>${esc(frameLabel(catalog[f]))}</option>`).join('')}</select></label>
       <button class="primary" type="submit">Guardar apariencia</button></form></div>
-      <p>${roll?'Última tirada: '+roll.dice.join(' + ')+' = '+(roll.dice[0]+roll.dice[1])+'. '+(roll.frame?'Marco '+roll.frame+'.':'Sin premio.'):'Tire dos dados para descubrir marcos.'}</p>
-      <button type="button" data-roll-frame>Tirar 2 dados</button>
-      <details><summary>Probabilidades por tirada</summary>${['ninguno',...Object.keys(frameClips)].map(f=>`<div>${f==='ninguno'?'Sin marco':f}: ${counts[f]}/36</div>`).join('')}</details>
+      <p>${roll?'Última tirada: '+roll.dice.join(' + ')+' = '+(roll.dice[0]+roll.dice[1])+'. '+(roll.frame?'Marco '+esc(frameLabel(catalog[roll.frame]))+'.':'Sin premio.'):'Tire dos dados para descubrir marcos.'}</p>
+      <p data-frame-time></p><button type="button" data-roll-frame>Tirar 2 dados</button>
+      <details><summary>Probabilidades por tirada</summary>${['ninguno','gris','azul','violeta','cobre','dorado'].map(f=>`<div>${f==='ninguno'?'Sin marco':f}: ${counts[f]}/36</div>`).join('')}</details>
       <p role="status">${message}</p><button data-home="open">Volver a Inicio</button>`;
+    updateClock(clock);
     const form = pane.querySelector('form');
-    form.onchange = () => {pane.querySelector('#avatar-sample').innerHTML=profilePreview(form.elements.portrait.value,form.elements.frame.value);};
+    form.onchange = () => {pane.querySelector('#avatar-sample').innerHTML=profilePreview(form.elements.portrait.value,catalog[form.elements.frame.value]);};
     async function submit(body) {
       if (pane.dataset.busy) return;
       pane.dataset.busy='1';
@@ -644,6 +661,14 @@ homeDialog.addEventListener('cancel',event => {
   event.preventDefault();
   showHome();
 });
+if (profile) {
+  const savedKey=profile.key;
+  fetch('/api/account/session',{headers:{'X-Orvendral-Session':savedKey},cache:'no-store'}).then(response=>{
+    if (profile?.key!==savedKey) return;
+    if (response.ok) storeProfile();
+    if (response.status===401) {profile=null;storeProfile();if(homeDialog.open) showHome();}
+  }).catch(()=>{});
+}
 void watchRoom();
 render();
 if (roomCodePattern.test(invitation)) {

@@ -151,8 +151,7 @@ function renderOnlinePanel() {
     <form id="online-form">
       <label class="formlabel" for="online-name">Nombre de jugador</label>
       <input id="online-name" name="name" maxlength="32" autocomplete="nickname" value="${esc(profile?.name || '')}" ${profile?'readonly':''}>
-      <label class="formlabel" for="online-hero">Héroe</label>
-      <select id="online-hero" name="hero">${Object.entries(G.HEROES).map(([id,hero])=>`<option value="${id}">${esc(hero.name)}</option>`).join('')}</select>
+      ${heroPicker('Héroe', 'hero', 'nahala')}
       <label class="formlabel" for="online-mode">Modo al crear la sala</label>
       <select id="online-mode" name="mode"><option value="pve">PvE · Expedición</option><option value="pvp">PvP · Rivalidad</option><option value="teams">2 contra 2 · cuatro jugadores</option></select>
       <label class="formlabel" for="online-dungeon">Tipo de mazmorra al crear la sala</label>

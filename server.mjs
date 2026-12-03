@@ -1,6 +1,8 @@
 import { createServer } from 'node:http';
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, createHash, scrypt, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { promisify } from 'node:util';
+import { EventEmitter } from 'node:events';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
@@ -27,10 +29,87 @@ class RequestError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
+const changes = new EventEmitter();
+changes.setMaxListeners(0);
+const derive = promisify(scrypt);
+const accounts = resolve(roomDir, 'cuentas');
+mkdirSync(accounts, { recursive: true, mode: 0o700 });
+const attempts = new Map();
+setInterval(() => {
+  for (const [key, bucket] of attempts) if (bucket.until <= Date.now()) attempts.delete(key);
+}, 60000).unref();
+
+async function accessAccount(req, res, link) {
+  const body = await readBody(req);
+  const name = typeof body.username === 'string' ? body.username.trim().normalize('NFKC').toLowerCase() : '';
+  if (!name || name.length > 48 || typeof body.password !== 'string' ||
+      body.password.length < 8 || body.password.length > 128)
+    throw new RequestError(400, 'Use un nombre y una contraseña de 8 a 128 caracteres.');
+  const ip = req.socket.remoteAddress;
+  let bucket = attempts.get(ip);
+  if (!bucket || bucket.until <= Date.now()) {
+    bucket = {count:0, until:Date.now()+60000};
+    attempts.set(ip, bucket);
+  }
+  if (++bucket.count > 40) throw new RequestError(429, 'Espere un minuto antes de volver a intentar.');
+  const path = resolve(accounts, createHash('sha256').update(name).digest('hex') + '.json');
+  let record;
+  try { record = JSON.parse(readFileSync(path, 'utf8')); }
+  catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const salt = record?.salt || randomBytes(16).toString('hex');
+  const hash = await derive(body.password, salt, 64);
+  if (record && !timingSafeEqual(Buffer.from(record.hash, 'hex'), hash))
+    throw new RequestError(401, 'Nombre o contraseña incorrectos.');
+  if (link) {
+    const room = load(body.code);
+    const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    const seat = room.members.findIndex(entry => entry.token === token);
+    if (seat < 0) throw new RequestError(403, 'Primero entre en la sala desde su asiento.');
+    const accountId = createHash('sha256').update(name).digest('hex');
+    if (room.members[seat].account && room.members[seat].account !== accountId)
+      throw new RequestError(409, 'Este asiento ya pertenece a otra cuenta.');
+    if (room.members.some((m,i) => i !== seat && m.account === accountId))
+      throw new RequestError(409, 'Esta cuenta ya tiene otro asiento en esta sala.');
+    const next = JSON.stringify({salt, hash:hash.toString('hex'), code:room.code, seat});
+    if (record) {
+      writeFileSync(path+'.tmp', next, {mode:0o600});
+      renameSync(path+'.tmp', path);
+    } else {
+      try { writeFileSync(path, next, {flag:'wx',mode:0o600}); }
+      catch (err) { if (err.code==='EEXIST') throw new RequestError(409,'Vuelva a intentar con su cuenta.'); throw err; }
+    }
+    room.members[seat].account = accountId;
+    room.revision++;
+    save(room);
+    return send(res,200,{ok:true});
+  }
+  if (!record) throw new RequestError(401,'Nombre o contraseña incorrectos.');
+  const room = load(record.code);
+  const member = room.members[record.seat];
+  if (member?.account !== createHash('sha256').update(name).digest('hex'))
+    throw new RequestError(409,'Vuelva a vincular su asiento desde la sala.');
+  send(res,200,{...publicRoom(room,record.seat),token:member.token});
+}
+
+function waitForChange(code, res) {
+  return new Promise(done => {
+    function finish() {
+      clearTimeout(timer);
+      changes.off(code,finish);
+      res.off('close',finish);
+      done();
+    }
+    const timer = setTimeout(finish,5500);
+    changes.once(code,finish);
+    res.once('close',finish);
+  });
+}
+
 function save(room) {
   const path = resolve(roomDir, room.code + '.json');
   writeFileSync(path + '.tmp', JSON.stringify(room), { mode: 0o600 });
   renameSync(path + '.tmp', path);
+  changes.emit(room.code);
 }
 
 function load(code) {
@@ -68,7 +147,7 @@ function publicState(state, seat) {
     delete view.battle.commits;
     view.battle.viewer = seat;
     if (!view.battle.participants.includes(seat)) view.battle.rolls = {};
-  } else if (view.battle && view.active !== seat) {
+  } else if (view.battle && activeSeat(view) !== seat) {
     view.battle.roll = [];
     view.lastRoll = [];
   }
@@ -77,7 +156,7 @@ function publicState(state, seat) {
 
 function publicRoom(room, seat) {
   return {
-    code: room.code, seat, revision: room.revision, mode: room.mode,
+    code: room.code, seat, linked: Boolean(room.members[seat].account), revision: room.revision, mode: room.mode,
     settings: room.settings || { dungeon: 'build', rules: 'classic' },
     members: room.members.map(({ name, hero }) => ({ name, hero })),
     state: room.state ? publicState(room.state, seat) : null
@@ -132,6 +211,8 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true });
+    if (req.method === 'POST' && ['/api/account/link','/api/account/login'].includes(url.pathname))
+      return await accessAccount(req,res,url.pathname.endsWith('/link'));
     const route = /^\/api\/rooms(?:\/([A-F0-9]{10})(?:\/(join|start|action))?)?$/.exec(url.pathname);
     if (!route) throw new RequestError(404, 'Ruta no encontrada.');
     const [, code, endpoint] = route;
@@ -142,13 +223,13 @@ const server = createServer(async (req, res) => {
     // La lectura termina antes de cargar la sala, de modo que las mutaciones son secuenciales.
     const body = post ? await readBody(req) : {};
     if (!code) {
-      if (!['pve', 'pvp'].includes(body.mode)) throw new RequestError(400, 'Modo desconocido.');
+      if (!['pve', 'pvp', 'teams'].includes(body.mode)) throw new RequestError(400, 'Modo desconocido.');
       const dungeon = ['build', 'hidden', 'prepared'].includes(body.dungeon) ? body.dungeon : 'build';
       let rules = ['classic', 'living', 'advanced'].includes(body.rules) ? body.rules : 'classic';
-      if (body.mode === 'pvp' && rules === 'living') rules = 'classic';
+      if (body.mode !== 'pve' && rules === 'living') rules = 'classic';
       const host = member(body);
-      const room = { code: randomBytes(5).toString('hex').toUpperCase(), mode: body.mode,
-        settings: { dungeon, rules },
+      const room = { code: randomBytes(5).toString('hex').toUpperCase(), mode: body.mode === 'teams' ? 'pvp' : body.mode,
+        settings: { dungeon, rules, teamPlay: body.mode === 'teams' },
         members: [host], revision: 1, state: null };
       save(room);
       return send(res, 201, { ...publicRoom(room, 0), token: host.token });
@@ -166,15 +247,25 @@ const server = createServer(async (req, res) => {
     const token = req.headers.authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     const seat = room.members.findIndex(entry => entry.token === token);
     if (seat < 0) throw new RequestError(401, 'Este dispositivo no tiene acceso a ese asiento.');
-    if (!endpoint) return send(res, 200, publicRoom(room, seat));
+    if (!endpoint) {
+      if (url.searchParams.get('after') === String(room.revision)) {
+        await waitForChange(code,res);
+        if (res.destroyed) return;
+        return send(res,200,publicRoom(load(code),seat));
+      }
+      return send(res,200,publicRoom(room,seat));
+    }
     if (endpoint === 'start') {
       if (seat !== 0) throw new RequestError(403, 'Solo el anfitrión puede comenzar.');
       if (room.state || room.members.length < 2) throw new RequestError(409, 'Reúne al menos dos jugadores antes de comenzar.');
+      room.settings ||= { dungeon: "build", rules: "classic" };
+      if (room.settings.teamPlay && room.members.length !== 4) throw new RequestError(409, "El modo 2 contra 2 requiere cuatro jugadores.");
       const heroes = room.members.map(entry => entry.hero);
       room.state = room.settings.dungeon === 'hidden' ? G.fog.generate(heroes, undefined, room.mode)
         : room.settings.dungeon === 'prepared' ? G.prepared(heroes, undefined, room.mode)
         : G.create(heroes, undefined, room.mode);
       room.state.mode = room.mode;
+      room.state.teamPlay = !!room.settings.teamPlay;
       room.state.dungeonType = room.settings.dungeon;
       room.state.pveLiving = room.mode === 'pve' && room.settings.rules !== 'classic';
       room.state.pveAdvanced = room.settings.rules === 'advanced';

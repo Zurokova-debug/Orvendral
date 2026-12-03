@@ -26,6 +26,7 @@ let onlineRoom = null;
 let onlineSession = null;
 let onlineLocalState = null;
 let onlinePending = false;
+let pendingMove = null;
 let onlinePolling = false;
 let onlineProblem = '';
 
@@ -81,6 +82,40 @@ function showOnlinePanel() {
   if (!onlinePanel.open) onlinePanel.showModal();
 }
 
+function accountForm(link) {
+  const title = link ? 'Guardar mi asiento con una cuenta' : 'Iniciar sesión y volver a mi sala';
+  return `<details><summary>${title}</summary>
+    <form id="account-form" data-link="${link}">
+    <label>Nombre de usuario<input name="username" required maxlength="48" autocomplete="username"></label>
+    <label>Contraseña<input name="password" type="password" minlength="8" maxlength="128" required autocomplete="${link?'new-password':'current-password'}"></label>
+    <button class="primary" type="submit">${link?'Guardar cuenta y asiento':'Iniciar sesión'}</button>
+    <p role="status"></p></form></details>`;
+}
+
+async function accountSubmit(form) {
+  if (form.dataset.busy) return;
+  form.dataset.busy = '1';
+  const link = form.dataset.link === 'true';
+  const session = onlineSession;
+  try {
+    const fields = Object.fromEntries(new FormData(form));
+    const response = await fetch('/api/account/' + (link?'link':'login'), {
+      method:'POST', cache:'no-store',
+      headers:{'Content-Type':'application/json', ...(link?{Authorization:'Bearer '+session.token}:{})},
+      body:JSON.stringify({...fields, code:session?.code})
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'No se pudo iniciar sesión.');
+    if (onlineSession !== session) return;
+    if (link) { onlineRoom.linked = true; renderOnlinePanel(); }
+    else {
+      const {token,...room} = data;
+      enterOnline({code:room.code,token},room);
+    }
+  } catch (err) { form.querySelector('[role=status]').textContent = err.message; }
+  finally { delete form.dataset.busy; }
+}
+
 function renderOnlinePanel() {
   const heading = '<div class="eyebrow">Orvendral</div><h2 id="online-title">Jugar en línea</h2>';
   const error = `<p class="online-error" role="status">${esc(onlineProblem)}</p>`;
@@ -88,23 +123,25 @@ function renderOnlinePanel() {
   if (onlineRoom) {
     const {code, members, seat, mode} = onlineRoom;
   onlinePanel.innerHTML = `${heading}<p>Código de sala <strong>${code}</strong> · ${mode.toUpperCase()} · ${onlineRoom.settings.dungeon} · ${onlineRoom.settings.rules}</p>
-      <ol>${members.map((entry,i)=>`<li>${esc(entry.name)} · ${esc(G.HEROES[entry.hero].name)}${i===seat?' (usted)':''}</li>`).join('')}</ol>
-      ${!onlineRoom.state ? '<p>Entre dos y cuatro jugadores. Cada jugador elige un héroe distinto.</p>' : ''}
+      <ol>${members.map((entry,i)=>`<li>${onlineRoom.settings.teamPlay?teamName(i)+" · ":""}${esc(entry.name)} · ${esc(G.HEROES[entry.hero].name)}${i===seat?' (usted)':''}</li>`).join('')}</ol>
+      ${onlineRoom.settings.teamPlay ? '<p>Los puestos 1 y 3 forman el equipo A, los puestos 2 y 4 el equipo B. La pareja gana con tres núcleos o dos torres rivales destruidas.</p>' : !onlineRoom.state ? '<p>Entre dos y cuatro jugadores. Cada jugador elige un héroe distinto.</p>' : ''}
+      ${onlineRoom.linked?'<p>Asiento guardado en su cuenta.</p>':accountForm(true)}
       ${error}<div class="btnrow">
       <button type="button" data-online="copy">Copiar invitación</button>
-      ${!onlineRoom.state && seat === 0 ? `<button class="primary" type="button" data-online="start" ${members.length < 2?'disabled':''}>Iniciar expedición</button>` : ''}
-      <button class="ghost" type="button" data-online="leave">Volver al juego local</button>${back}</div>`;
+      ${!onlineRoom.state && seat === 0 ? `<button class="primary" type="button" data-online="start" ${members.length < (onlineRoom.settings.teamPlay?4:2)?'disabled':''}>Iniciar expedición</button>` : ''}
+      <button class="ghost" type="button" data-online="leave">Salir de la sala en este dispositivo</button>${back}</div>`;
     return;
   }
   const code = roomCodePattern.test(invitation) ? invitation : lastRoomCode();
   onlinePanel.innerHTML = `${heading}<p>Cree una sala privada o use el código que le compartieron.</p>
+    ${accountForm(false)}
     <form id="online-form">
       <label class="formlabel" for="online-name">Nombre de jugador</label>
       <input id="online-name" name="name" maxlength="32" autocomplete="nickname">
       <label class="formlabel" for="online-hero">Héroe</label>
       <select id="online-hero" name="hero">${Object.entries(G.HEROES).map(([id,hero])=>`<option value="${id}">${esc(hero.name)}</option>`).join('')}</select>
       <label class="formlabel" for="online-mode">Modo al crear la sala</label>
-      <select id="online-mode" name="mode"><option value="pve">PvE · Expedición</option><option value="pvp">PvP · Rivalidad</option></select>
+      <select id="online-mode" name="mode"><option value="pve">PvE · Expedición</option><option value="pvp">PvP · Rivalidad</option><option value="teams">2 contra 2 · cuatro jugadores</option></select>
       <label class="formlabel" for="online-dungeon">Tipo de mazmorra al crear la sala</label>
       <select id="online-dungeon" name="dungeon"><option value="build">Autoconstrucción</option><option value="hidden">Niebla de Guerra</option><option value="prepared">Todo Visible</option></select>
       <label class="formlabel" for="online-rules">Comportamiento de las criaturas</label>
@@ -129,6 +166,7 @@ function resetOnlineControls(keepPvpDraft = false) {
 
 function acceptRoom(room) {
   if (onlineRoom && onlineRoom.code === room.code && onlineRoom.revision >= room.revision) return;
+  const prior = onlineRoom;
   const wasPlaying = !!onlineRoom?.state;
   const keepDraft = wasPlaying && state?.battle?.type === 'pvp' && room.state?.battle?.type === 'pvp'
     && state.battle.phase === room.state.battle.phase && state.battle.hit === room.state.battle.hit
@@ -138,12 +176,13 @@ function acceptRoom(room) {
     window.orvendralOnlineSeat = room.seat;
     state = room.state;
     resetOnlineControls(keepDraft);
-    render();
+    try { render(); } catch (err) { onlineRoom = prior; throw err; }
+    if (onlinePanel.open && !onlinePanel.querySelector('#account-form:focus-within')) renderOnlinePanel();
     if (!wasPlaying && onlinePanel.open) onlinePanel.close();
     if (!wasPlaying) centerHero();
   } else {
     renderOnlineStatus();
-    if (onlinePanel.open) renderOnlinePanel();
+    if (onlinePanel.open && !onlinePanel.querySelector('#account-form:focus-within')) renderOnlinePanel();
   }
 }
 
@@ -153,9 +192,11 @@ function enterOnline(session, room) {
   rememberSeat(session);
   clearTimeout(aiTimer);
   acceptRoom(room);
+  if (!room.state && !onlinePanel.open) showOnlinePanel();
 }
 
 function leaveOnline() {
+  try { localStorage.removeItem('orvendral-last-room'); if (onlineRoom.linked) localStorage.removeItem('orvendral-seat-'+onlineSession.code); } catch {}
   onlineSession = null; onlineRoom = null;
   state = onlineLocalState; onlineLocalState = null;
   delete window.orvendralOnlineSeat;
@@ -201,16 +242,23 @@ function renderOnlineStatus() {
   const actor = onlineRoom.state ? onlineActor() : null;
   const turn = actor === null ? 'Esperando jugadores' : state.winner !== null ? 'Expedición finalizada'
     : actor === onlineRoom.seat ? 'Su turno' : 'Turno de ' + onlineRoom.members[actor].name;
+  const myTurn = onlineRoom.state && actor === onlineRoom.seat && state.winner === null;
+  const endControl = myTurn && !G.blocked(state)
+    ? '<button type="button" class="small primary" data-a="end">Terminar turno</button>' : '';
+  let hint = turn;
+  if (myTurn && G.blocked(state)) hint = state.battle ? 'Resuelva el combate antes de terminar.' :
+    'Resuelva la elección pendiente antes de terminar.';
+  if (pendingMove) hint = pendingMove.finish ? 'Movimiento en curso. Turno por finalizar…' : 'Confirmando movimiento…';
   onlineStatus.innerHTML = `<button class="small" type="button" data-online="open">Sala ${onlineRoom.code}</button>
-    <span role="status">${esc(onlineProblem || turn)}</span>`;
+    <span role="status">${esc(onlineProblem || hint)}</span>${endControl}`;
 }
 
-async function pollRoom() {
+async function pollRoom(wait = true) {
   if (!onlineSession || onlinePending || onlinePolling) return;
   onlinePolling = true;
   const session = onlineSession;
   try {
-    const room = await roomRequest('/' + session.code, undefined, session);
+    const room = await roomRequest('/' + session.code + (wait && onlineRoom ? '?after='+onlineRoom.revision : ''), undefined, session);
     if (session !== onlineSession || onlinePending) return;
     if (onlineProblem) { onlineProblem = ''; renderOnlineStatus(); }
     acceptRoom(room);
@@ -238,17 +286,39 @@ function commandFor(button) {
 }
 
 async function sendJugada(button, extra = {}) {
-  if (onlinePending || onlineActor() !== onlineRoom.seat) return;
+  const action = extra.action || button.dataset.a;
+  if (onlinePending) {
+    if (action === 'end' && pendingMove && pendingMove.session === onlineSession) {
+      pendingMove.finish = true;
+      renderOnlineStatus();
+    }
+    return;
+  }
+  if (onlineActor() !== onlineRoom.seat) return;
   onlinePending = true;
   const session = onlineSession;
+  const movement = action === 'move' ? {session, turn:state.turn, finish:false} : null;
+  pendingMove = movement;
+  if (movement) renderOnlineStatus();
+  let confirmed = false;
   try {
-    const room = await roomRequest('/' + session.code + '/action', { ...commandFor(button), ...extra }, session);
+    const command = action === 'end' ? {action, revision:onlineRoom.revision, items:[]} : {...commandFor(button), ...extra};
+    const room = await roomRequest('/' + session.code + '/action', command, session);
     if (session !== onlineSession) return;
     acceptRoom(room);
+    confirmed = true;
     if (['move','end','confirmPortal','returnBase'].includes(button.dataset.a)) centerHero();
   } catch (err) {
     if (session === onlineSession) toast(err.message);
-  } finally { onlinePending = false; }
+  } finally {
+    pendingMove = null;
+    onlinePending = false;
+    if (session === onlineSession) renderOnlineStatus();
+  }
+  if (confirmed && movement?.finish && session === onlineSession && state.turn === movement.turn
+      && state.active === onlineRoom.seat && !G.blocked(state)) {
+    await sendJugada(button, {action:'end'});
+  }
 }
 
 // Intercepta las jugadas antes de los manejadores locales. Las selecciones se quedan en el navegador.
@@ -277,6 +347,21 @@ window.addEventListener('click', event => {
     return;
   }
   if (!onlineSession) return;
+
+  const refinement = event.target.closest('[data-refine]');
+  if (refinement) {
+    const kind = refinement.dataset.refine;
+    if (onlineRoom?.state && onlineActor() === onlineRoom.seat && kind === 'openTransmute') return;
+    event.stopImmediatePropagation();
+    if (refinement.disabled || !onlineRoom?.state || onlineActor() !== onlineRoom.seat) return;
+    if (kind === 'fuse' || kind === 'transmute') {
+      void sendJugada(refinement, {
+        action: kind === 'fuse' ? 'forge' : 'transmute',
+        items: refinement.dataset.indices.split(',').map(Number)
+      });
+    }
+    return;
+  }
 
   const advanced = event.target.closest('[data-advanced]');
   if (advanced) {
@@ -337,13 +422,14 @@ window.addEventListener('click', event => {
 
 onlinePanel.addEventListener('submit', event => {
   event.preventDefault();
-  void performLobby('join');
+  if (event.target.id === 'account-form') void accountSubmit(event.target);
+  else void performLobby('join');
 });
 onlinePanel.addEventListener('change', event => {
   if (event.target.id !== 'online-mode') return;
   const living = onlinePanel.querySelector('#online-rules option[value="living"]');
   if (!living) return;
-  living.disabled = event.target.value === 'pvp';
+  living.disabled = event.target.value !== 'pve';
   if (living.disabled && onlinePanel.querySelector('#online-rules').value === 'living') {
     onlinePanel.querySelector('#online-rules').value = 'classic';
   }
@@ -358,7 +444,7 @@ localBaseViewer = function() { return onlineRoom?.state ? onlineRoom.seat : prev
 const localRenderModal = renderModal;
 renderModal = function() {
   const battle = state?.battle;
-  const canWatchDuel = battle?.type === 'pvp' && battle.participants.includes(onlineRoom?.seat);
+  const canWatchDuel = battle?.type === 'pvp' && battle.phase === 'result' && battle.participants.includes(onlineRoom?.seat);
   const privateTurnPending = state?.supplyQueue?.length || state?.rewardChoice;
   if (onlineRoom?.state && (battle && !canWatchDuel || privateTurnPending)
       && onlineActor() !== onlineRoom.seat) {
@@ -395,6 +481,19 @@ render = function() {
   }
 };
 
-setInterval(pollRoom, 1250);
+async function watchRoom() {
+  try { await pollRoom(); }
+  finally { setTimeout(watchRoom, onlineProblem ? 1250 : 200); }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollRoom(false); });
+window.addEventListener('online', () => void pollRoom(false));
+void watchRoom();
 render();
-if (roomCodePattern.test(invitation)) showOnlinePanel();
+const resumeCode = invitation || lastRoomCode();
+const resumeToken = roomCodePattern.test(resumeCode) && storedSeat(resumeCode);
+if (resumeToken) {
+  const session = {code:resumeCode, token:resumeToken};
+  roomRequest('/'+resumeCode, undefined, session).then(room => {
+    if (!onlineSession && !onlinePending) enterOnline(session,room);
+  }).catch(() => { if (invitation) showOnlinePanel(); });
+} else if (roomCodePattern.test(invitation)) showOnlinePanel();

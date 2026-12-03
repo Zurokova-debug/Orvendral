@@ -104,6 +104,77 @@ test('salas de Orvendral, turnos, privacidad PvP y reconexión tras reiniciar', 
   assert.equal(resumed.revision, savedRevision);
   assert.equal(resumed.state.battle?.phase ?? null, savedPhase);
 
+  const trio = await http('', null, {name:'Primero', hero:'branka', mode:'pve'}, 201);
+  const three = '/' + trio.code;
+  const seats = [trio];
+  for (const hero of ['eren','sira']) seats.push(await http(three + '/join', null, {name:hero, hero}));
+  let current = await http(three + '/start', trio.token, {});
+  for (const [index, player] of seats.entries()) {
+    assert.equal(current.state.active, index);
+    for (const action of ['roll','move','end']) {
+      const pos = current.state.players[index].pos;
+      const id = action === 'move' ? current.state.map.find(tile => tile.id === pos).doors[0] : undefined;
+      current = await http(three + '/action', player.token, {action, id, revision:current.revision, items:[]});
+      if (action === 'move') assert.equal(current.state.players[index].pos, id);
+      for (const seat of seats) {
+        const view = await http(three, seat.token);
+        assert.equal(view.revision, current.revision);
+        assert.equal(view.state.active, current.state.active);
+      }
+    }
+  }
+  assert.equal(current.state.active, 0);
+
+  const credentials = {username:'JugadorTres', password:'Ejemplo-local-2026'};
+  async function account(endpoint, fields, token) {
+    return fetch(origin+'/api/account/'+endpoint, {
+      method:'POST', headers:{'Content-Type':'application/json', ...(token?{Authorization:'Bearer '+token}:{})},
+      body:JSON.stringify(fields)
+    });
+  }
+  const revisionBefore = current.revision;
+  const waiting = seats.map(seat => http(three+'?after='+revisionBefore,seat.token));
+  current = await http(three+'/action',trio.token,{action:'end',items:[],revision:revisionBefore});
+  for (const view of await Promise.all(waiting)) {
+    assert.equal(view.revision,current.revision);
+    assert.equal(view.state.active,1);
+  }
+  assert.equal((await account('link',{...credentials,code:trio.code},seats[2].token)).status,200);
+  await stopServer(); await startServer();
+  assert.equal((await account('login',{...credentials,password:'incorrecta'})).status,401);
+  const recovered = await (await account('login',credentials)).json();
+  assert.equal(recovered.seat,2);
+  assert.equal(recovered.code,trio.code);
+  assert.equal(recovered.token,seats[2].token);
+  current = await http(three,trio.token);
+  const trioFile = join(dir, trio.code + '.json');
+  const forging = JSON.parse(await readFile(trioFile, 'utf8'));
+  forging.state.active = 0;
+  forging.state.supplyQueue = [];
+  forging.state.players[0].pos = forging.state.players[0].base;
+  forging.state.players[0].inv = [{type:'sword',v:1},{type:'sword',v:1}];
+  await writeFile(trioFile, JSON.stringify(forging));
+  current = await http(three + '/action', trio.token, {action:'forge', revision:current.revision, items:[0,1]});
+  for (const seat of seats) {
+    const view = await http(three, seat.token);
+    assert.deepEqual(view.state.players[0].inv, [{type:'sword',v:2}]);
+  }
+  const ambush = JSON.parse(await readFile(trioFile, 'utf8'));
+  ambush.state.battle = {type:'ambush', actor:2, phase:'defense', roll:[3]};
+  await writeFile(trioFile, JSON.stringify(ambush));
+  assert.deepEqual((await http(three, seats[2].token)).state.battle.roll, [3]);
+  assert.deepEqual((await http(three, seats[1].token)).state.battle.roll, []);
+
+  const teams = await http('', null, { name: 'A1', hero: 'sira', mode: 'teams' }, 201);
+  const lobby = '/' + teams.code;
+  await http(lobby + '/join', null, {name:'B1', hero:'branka'});
+  await http(lobby + '/start', teams.token, {}, 409);
+  await http(lobby + '/join', null, {name:'A2', hero:'nahala'});
+  await http(lobby + '/join', null, {name:'B2', hero:'eren'});
+  const match = await http(lobby + '/start', teams.token, {});
+  assert.equal(match.state.mode, 'pvp');
+  assert.equal(match.state.teamPlay, true);
+
   const expedition = await http('', null, { name: 'Primero', hero: 'sira', mode: 'pve' }, 201);
   const pve = '/' + expedition.code;
   const second = await http(pve + '/join', null, { name: 'Segundo', hero: 'eren' });
@@ -120,4 +191,31 @@ test('salas de Orvendral, turnos, privacidad PvP y reconexión tras reiniciar', 
   const synced = await http(pve, second.token);
   assert.equal(synced.revision, crafted.revision);
   assert.equal(synced.state.players[0].inv[0].type, 'potion');
+});
+
+test('2 contra 2: aliados, torres y victoria compartida', async () => {
+  const {createContext, runInContext} = await import('node:vm');
+  const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  const context = createContext({});
+  for (const script of scripts.slice(1, 5)) runInContext(script[1], context);
+  const G = context.Nzaroth;
+  const game = G.create(['nahala','branka','sira','eren'], undefined, 'pvp');
+  game.mode = 'pvp';
+  game.teamPlay = true;
+  const [hero, rival, ally] = game.players;
+  hero.pos = ally.base;
+  assert.equal(G.tower.eligible(game), false);
+  assert.throws(() => G.pvp.begin(game, 2), /Rival no disponible/);
+  G.pvp.encounter(game);
+  assert.equal(game.battle, null);
+  hero.pos = rival.pos;
+  G.pvp.encounter(game);
+  assert.equal(game.battle.defender, 1);
+  game.battle = null;
+  hero.pos = hero.base;
+  hero.carrying = true;
+  ally.cores = 2;
+  G.deposit(game);
+  assert.equal(game.winner, 0);
 });

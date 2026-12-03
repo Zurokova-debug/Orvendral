@@ -41,3 +41,9 @@ El servidor permite que el navegador lo inserte desde `https://thelastrain.jimdo
 ## Compartir o retomar una partida
 
 Comparta el código de sala o use **Copiar invitación**. Para reconectar, use el mismo código desde el mismo navegador y perfil con el que ocupó el asiento. Algunos navegadores separan el almacenamiento del widget y el del sitio abierto directamente; si no reconoce el asiento desde el widget, abra el juego en una pestaña nueva. Si un jugador pierde la conexión, la partida espera a que vuelva; en esta versión no se puede mover su asiento a otro dispositivo ni reemplazarlo por IA.
+
+## 2 contra 2
+
+Seleccione **2 contra 2** en el segundo paso de la partida local o en el menú de creación de salas. En línea se necesitan cuatro personas. Los puestos 1 y 3 integran el equipo A y los puestos 2 y 4, el B. Cada héroe deposita los núcleos en su propia base. Los dos compañeros suman sus núcleos y sus torres destruidas: gana la primera pareja con tres núcleos o dos torres enemigas destruidas.El mismo navegador recupera automáticamente el último asiento mientras conserve su acceso. Para volver desde otro dispositivo, entre una vez en su sala, abra el botón **Sala** y elija **Guardar mi asiento con una cuenta**. Elija un nombre de usuario y una contraseña de al menos ocho caracteres. Después puede usar **Jugar en línea → Iniciar sesión y volver a mi sala**. Cada cuenta recupera el último asiento que vinculó. En dispositivos compartidos use **Salir de la sala en este dispositivo** después de vincular su cuenta.
+
+El alojamiento debe servir el juego por HTTPS y conservar todo el directorio `ORVENDRAL_DATA_DIR`, incluidas las cuentas y las partidas, entre despliegues.

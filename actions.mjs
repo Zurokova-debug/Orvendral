@@ -1,4 +1,6 @@
-export const activeSeat = state => state.battle?.type === 'pvp' ? state.battle.actor : state.active;
+export const activeSeat = state => state.supplyQueue?.length ? state.supplyQueue[0].owner
+  : state.rewardChoice ? state.rewardChoice.owner
+  : ['pvp', 'ambush'].includes(state.battle?.type) ? state.battle.actor : state.active;
 
 const normal = {
   place: (G, s, a) => G.place(s, a.index, a.rotation, a.x, a.y),
@@ -26,7 +28,9 @@ const normal = {
   swap: (G, s, a) => G.swapReserve(s, a.items[0], a.index),
   tradeTo: (G, s, a) => G.trade(s, a.items, a.type),
   marketReceive: (G, s, a) => G.trade(s, [a.index], a.type),
-  deleteReserve: (G, s, a) => G.discardReserve(s, a.index)
+  deleteReserve: (G, s, a) => G.discardReserve(s, a.index),
+  supplyDiscard: (G, s, a) => G.supply.resolve(s, a.from, a.index),
+  supplySkip: (G, s) => G.supply.resolve(s, 'skip')
 };
 
 const monsters = {
@@ -56,6 +60,19 @@ const pvp = {
   'pv-escape': (G, s, a) => G.pvp.escape(s, a.id)
 };
 
+const ambush = {
+  ambushRoll: (G, s) => G.ambush.roll(s),
+  ambushBlood: (G, s, a) => G.ambush.blood(s, a.index),
+  ambushResolve: (G, s) => G.ambush.result(s),
+  ambushNext: (G, s) => G.ambush.advance(s),
+  advancedSelect: (G, s, a) => G.advanced.select(s, a.items, a.pair)
+};
+
+const rewards = {
+  rewardChoose: (G, s, a) => G.rewards.choose(s, a.type),
+  rewardReplace: (G, s, a) => G.rewards.replace(s, a.where, a.index)
+};
+
 function validate(a) {
   const index = n => Number.isInteger(n) && n >= 0 && n < 100;
   const coord = value => typeof value === 'string' && /^-?\d{1,3},-?\d{1,3}$/.test(value);
@@ -64,7 +81,8 @@ function validate(a) {
       || (a.index !== undefined && a.index !== null && !index(a.index))
       || (a.id !== undefined && a.id !== null && !coord(a.id))
       || (a.portal !== undefined && a.portal !== null && !coord(a.portal))
-      || (a.from !== undefined && !['reserve', 'inventory'].includes(a.from))
+      || (a.from !== undefined && !['reserve', 'inventory', 'inv', 'skip'].includes(a.from))
+      || (a.where !== undefined && !['hero', 'base', 'discard'].includes(a.where))
       || (a.type !== undefined && !['sword', 'book', 'shield', 'potion'].includes(a.type))
       || (a.use !== undefined && typeof a.use !== 'boolean')
       || (a.pair !== undefined && typeof a.pair !== 'boolean')) throw Error('Jugada inválida.');
@@ -78,7 +96,13 @@ function validate(a) {
 export function applyAction(G, state, command) {
   validate(command);
   const b = state.battle;
-  const table = b?.type === 'pvp' ? pvp : b?.type === 'tower' ? tower : b ? monsters
+  const table = state.supplyQueue?.length ? normal
+    : state.rewardChoice ? rewards
+    : b?.type === 'pvp' ? pvp
+    : b?.type === 'ambush' ? ambush
+    : b?.type === 'patrol' ? {}
+    : b?.type === 'tower' ? tower
+    : b ? monsters
     : state.pending.length ? { loot: (engine, s, a) => engine.resolveLoot(s, a.index) } : normal;
   if (!Object.hasOwn(table, command.action)) throw Error('Esa acción no está disponible en esta fase.');
   table[command.action](G, state, command);

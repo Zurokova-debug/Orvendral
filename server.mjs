@@ -15,7 +15,8 @@ const context = createContext({ random: () => randomInt(0x1000000) / 0x1000000 }
 runInContext('Math.random = random;', context);
 for (const script of engineScripts.slice(1, 5)) runInContext(script[1], context);
 const G = context.Nzaroth;
-if (!G?.pvp || !G?.tower) throw Error('No se pudo cargar el motor de Orvendral.');
+const AI = context.NzarothAI;
+if (!G?.pvp || !G?.tower || !G?.fog || !G?.prepared || !G?.rules || !AI) throw Error('No se pudo cargar el motor de Orvendral.');
 
 const roomDir = resolve(process.env.ORVENDRAL_DATA_DIR || './partidas');
 mkdirSync(roomDir, { recursive: true, mode: 0o700 });
@@ -42,7 +43,8 @@ function load(code) {
 }
 
 function publicState(state, seat) {
-  const view = structuredClone(state);
+  const source = state.dungeonType === 'hidden' ? G.fog.projection(state, seat) : state;
+  const view = structuredClone(source);
   // Conserva el tamaño del mazo para la interfaz. El orden y las criaturas futuras quedan en el servidor.
   view.deck.fill(null);
   delete view.creatureBag;
@@ -56,6 +58,10 @@ function publicState(state, seat) {
     }
     // El diario original puede revelar qué objetos obtuvo otro jugador.
     view.log = [];
+  }
+  if (view.supplyQueue) {
+    view.supplyQueue = view.supplyQueue.map(entry => entry.owner === seat
+      ? entry : { ...entry, items: [] });
   }
   if (view.active !== seat) view.pending = [];
   if (view.battle?.type === 'pvp') {
@@ -72,6 +78,7 @@ function publicState(state, seat) {
 function publicRoom(room, seat) {
   return {
     code: room.code, seat, revision: room.revision, mode: room.mode,
+    settings: room.settings || { dungeon: 'build', rules: 'classic' },
     members: room.members.map(({ name, hero }) => ({ name, hero })),
     state: room.state ? publicState(room.state, seat) : null
   };
@@ -136,8 +143,12 @@ const server = createServer(async (req, res) => {
     const body = post ? await readBody(req) : {};
     if (!code) {
       if (!['pve', 'pvp'].includes(body.mode)) throw new RequestError(400, 'Modo desconocido.');
+      const dungeon = ['build', 'hidden', 'prepared'].includes(body.dungeon) ? body.dungeon : 'build';
+      let rules = ['classic', 'living', 'advanced'].includes(body.rules) ? body.rules : 'classic';
+      if (body.mode === 'pvp' && rules === 'living') rules = 'classic';
       const host = member(body);
       const room = { code: randomBytes(5).toString('hex').toUpperCase(), mode: body.mode,
+        settings: { dungeon, rules },
         members: [host], revision: 1, state: null };
       save(room);
       return send(res, 201, { ...publicRoom(room, 0), token: host.token });
@@ -159,14 +170,24 @@ const server = createServer(async (req, res) => {
     if (endpoint === 'start') {
       if (seat !== 0) throw new RequestError(403, 'Solo el anfitrión puede comenzar.');
       if (room.state || room.members.length < 2) throw new RequestError(409, 'Reúne al menos dos jugadores antes de comenzar.');
-      room.state = G.create(room.members.map(entry => entry.hero));
+      const heroes = room.members.map(entry => entry.hero);
+      room.state = room.settings.dungeon === 'hidden' ? G.fog.generate(heroes, undefined, room.mode)
+        : room.settings.dungeon === 'prepared' ? G.prepared(heroes, undefined, room.mode)
+        : G.create(heroes, undefined, room.mode);
       room.state.mode = room.mode;
+      room.state.dungeonType = room.settings.dungeon;
+      room.state.pveLiving = room.mode === 'pve' && room.settings.rules !== 'classic';
+      room.state.pveAdvanced = room.settings.rules === 'advanced';
+      G.rules.initialize(room.state, room.state.pveAdvanced);
       room.state.players.forEach(player => { player.controller = 'human'; });
     } else {
       if (!room.state || room.state.winner !== null) throw new RequestError(409, 'La partida no está activa.');
       if (activeSeat(room.state) !== seat) throw new RequestError(403, 'Espera tu turno.');
       if (room.revision !== body.revision) throw new RequestError(409, 'El tablero cambió. Vuelve a intentar con la vista actualizada.');
-      try { applyAction(G, room.state, body); }
+      try {
+        applyAction(G, room.state, body);
+        advanceAutomaticCreatures(room.state);
+      }
       catch (err) { throw new RequestError(400, err.message); }
     }
     room.revision++;
@@ -177,6 +198,14 @@ const server = createServer(async (req, res) => {
     if (!res.destroyed && !res.headersSent) send(res, err.status || 500, { error: err.status ? err.message : 'Error del servidor.' });
   }
 });
+
+function advanceAutomaticCreatures(state) {
+  for (let step = 0; state.battle?.type === 'patrol' && step < 500; step++) {
+    const decision = AI.decide(state);
+    AI.apply(state, decision);
+  }
+  if (state.battle?.type === 'patrol') throw new Error('La ronda automática de criaturas no terminó.');
+}
 
 const port = Number(process.env.PORT || 3000);
 server.listen(port, '0.0.0.0', () => console.log(`Orvendral escucha en el puerto ${server.address().port}`));

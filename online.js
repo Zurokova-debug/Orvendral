@@ -5,7 +5,9 @@ const roomActions = new Set([
   'drain','returnBase','transmute','bloodDie','swapTiles','forge','applyAutoForge','dropItems',
   'takeGroundLoot','rest','confirmPortal','core','deposit','transfer','swap','tradeTo','loot',
   'lullaby','deleteReserve','marketReceive','towerAttack','towerNext','towerFlee','pv-arrullo',
-  'pv-ready','pv-blood','pv-advance','pv-decision','pv-escape'
+  'pv-ready','pv-blood','pv-advance','pv-decision','pv-escape',
+  'supplyDiscard','supplySkip','ambushRoll','ambushBlood','ambushResolve','ambushNext',
+  'advancedSelect','rewardChoose','rewardReplace'
 ]);
 const viewActions = new Set(['help','close','center','zoomIn','zoomOut','zoomReset','inspectHero','viewBase','creatureInfo']);
 const invitation = new URLSearchParams(location.search).get('sala')?.toUpperCase() || '';
@@ -61,7 +63,9 @@ async function roomRequest(path, body, session = onlineSession) {
 }
 
 function onlineActor() {
-  return state?.battle?.type === 'pvp' ? state.battle.actor : state?.active;
+  if (state?.supplyQueue?.length) return state.supplyQueue[0].owner;
+  if (state?.rewardChoice) return state.rewardChoice.owner;
+  return ['pvp', 'ambush'].includes(state?.battle?.type) ? state.battle.actor : state?.active;
 }
 
 function onlineUrl(code) {
@@ -71,7 +75,7 @@ function onlineUrl(code) {
 }
 
 function showOnlinePanel() {
-  if (expeditionGuide.open) expeditionGuide.close();
+  if (typeof expeditionGuide !== 'undefined' && expeditionGuide.open) expeditionGuide.close();
   onlineProblem = '';
   renderOnlinePanel();
   if (!onlinePanel.open) onlinePanel.showModal();
@@ -83,7 +87,7 @@ function renderOnlinePanel() {
   const back = '<button class="ghost" type="button" data-online="close">Cerrar</button>';
   if (onlineRoom) {
     const {code, members, seat, mode} = onlineRoom;
-    onlinePanel.innerHTML = `${heading}<p>Código de sala <strong>${code}</strong> · ${mode.toUpperCase()}</p>
+  onlinePanel.innerHTML = `${heading}<p>Código de sala <strong>${code}</strong> · ${mode.toUpperCase()} · ${onlineRoom.settings.dungeon} · ${onlineRoom.settings.rules}</p>
       <ol>${members.map((entry,i)=>`<li>${esc(entry.name)} · ${esc(G.HEROES[entry.hero].name)}${i===seat?' (usted)':''}</li>`).join('')}</ol>
       ${!onlineRoom.state ? '<p>Entre dos y cuatro jugadores. Cada jugador elige un héroe distinto.</p>' : ''}
       ${error}<div class="btnrow">
@@ -101,6 +105,10 @@ function renderOnlinePanel() {
       <select id="online-hero" name="hero">${Object.entries(G.HEROES).map(([id,hero])=>`<option value="${id}">${esc(hero.name)}</option>`).join('')}</select>
       <label class="formlabel" for="online-mode">Modo al crear la sala</label>
       <select id="online-mode" name="mode"><option value="pve">PvE · Expedición</option><option value="pvp">PvP · Rivalidad</option></select>
+      <label class="formlabel" for="online-dungeon">Tipo de mazmorra al crear la sala</label>
+      <select id="online-dungeon" name="dungeon"><option value="build">Autoconstrucción</option><option value="hidden">Niebla de Guerra</option><option value="prepared">Todo Visible</option></select>
+      <label class="formlabel" for="online-rules">Comportamiento de las criaturas</label>
+      <select id="online-rules" name="rules"><option value="classic">Clásica</option><option value="living">Mazmorra viva (solo PvE)</option><option value="advanced">Avanzada</option></select>
       <label class="formlabel" for="online-code">Código al unirse o reconectar</label>
       <input id="online-code" name="code" value="${esc(code)}" maxlength="10" autocapitalize="characters" autocomplete="off">
       ${error}<div class="btnrow">
@@ -127,8 +135,8 @@ function acceptRoom(room) {
     && state.battle.actor === room.state.battle.actor;
   onlineRoom = room;
   if (room.state) {
-    state = room.state;
     window.orvendralOnlineSeat = room.seat;
+    state = room.state;
     resetOnlineControls(keepDraft);
     render();
     if (!wasPlaying && onlinePanel.open) onlinePanel.close();
@@ -215,12 +223,12 @@ async function pollRoom() {
 }
 
 function commandFor(button) {
-  const { a, i, id, from, type, x, y, use, flee } = button.dataset;
+  const { a, i, id, from, type, x, y, use, flee, where } = button.dataset;
   let items = [...selected];
   if (a === 'applyAutoForge') items = [...document.querySelectorAll('#modalroot input[name=fusionPair]:checked')].map(input => Number(input.value));
   if (a === 'pv-ready') items = [...pvpSelected];
   return {
-    action: a, revision: onlineRoom.revision, items, from, type,
+    action: a, revision: onlineRoom.revision, items, from, type, where,
     index: a === 'place' ? handPick : a === 'marketReceive' ? marketSelection : i === 'none' ? null : i === undefined ? undefined : Number(i),
     x: x === undefined ? undefined : Number(x), y: y === undefined ? undefined : Number(y),
     rotation: handRotation, portal: skillPortal,
@@ -229,12 +237,12 @@ function commandFor(button) {
   };
 }
 
-async function sendJugada(button) {
+async function sendJugada(button, extra = {}) {
   if (onlinePending || onlineActor() !== onlineRoom.seat) return;
   onlinePending = true;
   const session = onlineSession;
   try {
-    const room = await roomRequest('/' + session.code + '/action', commandFor(button), session);
+    const room = await roomRequest('/' + session.code + '/action', { ...commandFor(button), ...extra }, session);
     if (session !== onlineSession) return;
     acceptRoom(room);
     if (['move','end','confirmPortal','returnBase'].includes(button.dataset.a)) centerHero();
@@ -262,7 +270,52 @@ window.addEventListener('click', event => {
     }
     return;
   }
+  const animatedGuide = event.target.closest('[data-guide-animated]');
+  if (animatedGuide) {
+    event.stopImmediatePropagation();
+    if (typeof openExpeditionGuide === 'function') openExpeditionGuide();
+    return;
+  }
   if (!onlineSession) return;
+
+  const advanced = event.target.closest('[data-advanced]');
+  if (advanced) {
+    event.stopImmediatePropagation();
+    if (onlineActor() !== onlineRoom.seat || onlinePending) return;
+    const battle = state.battle;
+    const items = [...(battle.shieldIndices || [])];
+    let pair = !!battle.shieldPair;
+    if (advanced.dataset.advanced === 'shield') {
+      const index = Number(advanced.dataset.i);
+      const at = items.indexOf(index);
+      if (at < 0) items.push(index); else items.splice(at, 1);
+    } else pair = !pair;
+    void sendJugada(advanced, { action: 'advancedSelect', items, pair });
+    return;
+  }
+
+  const ambush = event.target.closest('[data-ambush]');
+  if (ambush) {
+    event.stopImmediatePropagation();
+    if (onlineActor() !== onlineRoom.seat || onlinePending) return;
+    const action = ({roll:'ambushRoll',blood:'ambushBlood',resolve:'ambushResolve',next:'ambushNext'})[ambush.dataset.ambush];
+    if (action) void sendJugada(ambush, { action });
+    return;
+  }
+
+  const reward = event.target.closest('[data-reward]');
+  if (reward) {
+    event.stopImmediatePropagation();
+    if (onlineActor() !== onlineRoom.seat || onlinePending) return;
+    if (reward.dataset.reward === 'choose') {
+      void sendJugada(reward, { action: 'rewardChoose', type: reward.dataset.type });
+    } else {
+      void sendJugada(reward, { action: 'rewardReplace', where: reward.dataset.where,
+        index: reward.dataset.i === undefined ? undefined : Number(reward.dataset.i) });
+    }
+    return;
+  }
+
   const button = event.target.closest('[data-a]');
   if (!button || button.disabled) return;
   const action = button.dataset.a;
@@ -286,6 +339,15 @@ onlinePanel.addEventListener('submit', event => {
   event.preventDefault();
   void performLobby('join');
 });
+onlinePanel.addEventListener('change', event => {
+  if (event.target.id !== 'online-mode') return;
+  const living = onlinePanel.querySelector('#online-rules option[value="living"]');
+  if (!living) return;
+  living.disabled = event.target.value === 'pvp';
+  if (living.disabled && onlinePanel.querySelector('#online-rules').value === 'living') {
+    onlinePanel.querySelector('#online-rules').value = 'classic';
+  }
+});
 
 const localSchedule = scheduleAI;
 scheduleAI = function() { if (!onlineSession) localSchedule(); };
@@ -297,9 +359,12 @@ const localRenderModal = renderModal;
 renderModal = function() {
   const battle = state?.battle;
   const canWatchDuel = battle?.type === 'pvp' && battle.participants.includes(onlineRoom?.seat);
-  if (onlineRoom?.state && battle && !canWatchDuel && onlineActor() !== onlineRoom.seat) {
-    $('#modalroot').innerHTML = `<div class="overlay"><section class="modal center" role="dialog" aria-modal="true" aria-label="Combate en curso">
-      <h2>${state.battle.type === 'pvp' ? 'Duelo en curso' : 'Combate en curso'}</h2>
+  const privateTurnPending = state?.supplyQueue?.length || state?.rewardChoice;
+  if (onlineRoom?.state && (battle && !canWatchDuel || privateTurnPending)
+      && onlineActor() !== onlineRoom.seat) {
+    const title = battle?.type === 'pvp' ? 'Duelo en curso' : 'Resolución en curso';
+    $('#modalroot').innerHTML = `<div class="overlay"><section class="modal center" role="dialog" aria-modal="true" aria-label="${title}">
+      <h2>${title}</h2>
       <p>${esc(onlineRoom.members[onlineActor()].name)} está resolviendo su jugada.</p>
       <button class="small ghost" type="button" data-online="open">Ver sala</button></section></div>`;
     return;

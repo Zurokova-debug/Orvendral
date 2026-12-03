@@ -95,40 +95,6 @@ function showOnlinePanel() {
   if (!onlinePanel.open) onlinePanel.showModal();
 }
 
-function accountForm(link) {
-  const title = link ? 'Guardar mi asiento con una cuenta' : 'Iniciar sesión y volver a mi sala';
-  return `<details><summary>${title}</summary>
-    <form id="account-form" data-link="${link}">
-    <label>Nombre de usuario<input name="username" required maxlength="48" autocomplete="username"></label>
-    <label>Contraseña<input name="password" type="password" minlength="8" maxlength="128" required autocomplete="${link?'new-password':'current-password'}"></label>
-    <button class="primary" type="submit">${link?'Guardar cuenta y asiento':'Iniciar sesión'}</button>
-    <p role="status"></p></form></details>`;
-}
-
-async function accountSubmit(form) {
-  if (form.dataset.busy) return;
-  form.dataset.busy = '1';
-  const link = form.dataset.link === 'true';
-  const session = onlineSession;
-  try {
-    const fields = Object.fromEntries(new FormData(form));
-    const response = await fetch('/api/account/' + (link?'link':'login'), {
-      method:'POST', cache:'no-store',
-      headers:{'Content-Type':'application/json', ...(link?{Authorization:'Bearer '+session.token}:{})},
-      body:JSON.stringify({...fields, code:session?.code})
-    });
-    const data = await response.json();
-    if (!response.ok) throw Error(data.error || 'No se pudo iniciar sesión.');
-    if (onlineSession !== session) return;
-    if (link) { onlineRoom.linked = true; renderOnlinePanel(); }
-    else {
-      const {token,...room} = data;
-      enterOnline({code:room.code,token},room);
-    }
-  } catch (err) { form.querySelector('[role=status]').textContent = err.message; }
-  finally { delete form.dataset.busy; }
-}
-
 function renderOnlinePanel() {
   const heading = '<div class="eyebrow">Orvendral</div><h2 id="online-title">Jugar en línea</h2>';
   const error = `<p class="online-error" role="status">${esc(onlineProblem)}</p>`;
@@ -138,7 +104,7 @@ function renderOnlinePanel() {
   onlinePanel.innerHTML = `${heading}<p>Código de sala <strong>${code}</strong> · ${mode.toUpperCase()} · ${onlineRoom.settings.dungeon} · ${onlineRoom.settings.rules}</p>
       <ol>${members.map((entry,i)=>`<li>${onlineRoom.settings.teamPlay?teamName(i)+" · ":""}${esc(entry.name)} · ${esc(G.HEROES[entry.hero].name)}${i===seat?' (usted)':''}</li>`).join('')}</ol>
       ${onlineRoom.settings.teamPlay ? '<p>Los puestos 1 y 3 forman el equipo A, los puestos 2 y 4 el equipo B. La pareja gana con tres núcleos o dos torres rivales destruidas.</p>' : !onlineRoom.state ? '<p>Entre dos y cuatro jugadores. Cada jugador elige un héroe distinto.</p>' : ''}
-      ${onlineRoom.linked?'<p>Asiento guardado en su cuenta.</p>':accountForm(true)}
+      ${onlineRoom.linked?'<p>Asiento guardado en su cuenta.</p>':''}
       ${error}<div class="btnrow">
       <button type="button" data-online="copy">Copiar invitación</button>
       ${!onlineRoom.state && seat === 0 ? `<button class="primary" type="button" data-online="start" ${members.length < (onlineRoom.settings.teamPlay?4:2)?'disabled':''}>Iniciar expedición</button>` : ''}
@@ -147,7 +113,7 @@ function renderOnlinePanel() {
   }
   const code = roomCodePattern.test(invitation) ? invitation : lastRoomCode();
   onlinePanel.innerHTML = `${heading}<p>Cree una sala privada o use el código que le compartieron.</p>
-    ${profile?'':accountForm(false)}
+    
     <form id="online-form">
       <label class="formlabel" for="online-name">Nombre de jugador</label>
       <input id="online-name" name="name" maxlength="32" autocomplete="nickname" value="${esc(profile?.name || '')}" ${profile?'readonly':''}>
@@ -189,12 +155,12 @@ function acceptRoom(room) {
     state = room.state;
     resetOnlineControls(keepDraft);
     try { render(); } catch (err) { onlineRoom = prior; throw err; }
-    if (onlinePanel.open && !onlinePanel.querySelector('#account-form:focus-within')) renderOnlinePanel();
+    if (onlinePanel.open) renderOnlinePanel();
     if (!wasPlaying && onlinePanel.open) onlinePanel.close();
     if (!wasPlaying) centerHero();
   } else {
     renderOnlineStatus();
-    if (onlinePanel.open && !onlinePanel.querySelector('#account-form:focus-within')) renderOnlinePanel();
+    if (onlinePanel.open) renderOnlinePanel();
   }
 }
 
@@ -435,8 +401,7 @@ window.addEventListener('click', event => {
 
 onlinePanel.addEventListener('submit', event => {
   event.preventDefault();
-  if (event.target.id === 'account-form') void accountSubmit(event.target);
-  else void performLobby('join');
+  void performLobby('join');
 });
 onlinePanel.addEventListener('change', event => {
   if (event.target.id !== 'online-mode') return;
@@ -514,7 +479,7 @@ function showHome() {
   homeDialog.innerHTML = `<div class="home-banner"><img alt="Orvendral" src="${coverLogo}"></div>
     <h2 id="home-title">Menú principal</h2>
     <div class="home-links">${profile
-      ? `<strong>${esc(profile.name)}</strong><button data-home="signout">Cerrar sesión</button>`
+      ? `<strong>${esc(profile.name)}</strong><button data-home="profile">Mi perfil</button><button data-home="signout">Cerrar sesión</button>`
       : '<button data-home="signin">Iniciar sesión</button><button data-home="register">Crear cuenta</button>'}</div>
     <div class="home-modes">
       <button data-home="pve"><strong>Expedición PvE</strong><small>Explore y combata criaturas.</small></button>
@@ -529,6 +494,62 @@ function showHome() {
   homeDialog.querySelector('.home-banner').style.backgroundImage = `linear-gradient(#101a1480,#101a14bf),url("${coverArt}")`;
   if (!homeDialog.open) homeDialog.showModal();
 }
+const frameClips = {
+  gris:[20,140,285,675], azul:[305,140,259,694], violeta:[570,135,264,737],
+  cobre:[837,113,274,763], dorado:[1115,112,405,760]
+};
+function profilePreview(hero,frame) {
+  const overlay = frame ? `<svg aria-hidden="true" viewBox="${frameClips[frame].join(' ')}" preserveAspectRatio="none">
+    <image href="/marcos.webp" width="1536" height="1024"/></svg>` : '';
+  return `<div class="avatar-preview"><img src="${A[hero]}" alt="${esc(G.HEROES[hero].name)}">${overlay}</div>`;
+}
+async function openPortraitProfile() {
+  const key = profile.key;
+  homeDialog.innerHTML = '<section id="portrait-profile"><h2 id="home-title">Mi perfil</h2><p role="status">Cargando…</p><button data-home="open">Volver</button></section>';
+  const pane = homeDialog.querySelector('#portrait-profile');
+  async function request(body) {
+    const response = await fetch('/api/profile',{method:body?'POST':'GET',cache:'no-store',
+      headers:{'X-Orvendral-Session':key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'No se pudo abrir el perfil.');
+    return data;
+  }
+  function draw({look,counts},message='') {
+    if (!pane.isConnected) return;
+    const roll = look.lastRoll;
+    pane.innerHTML = `<h2 id="home-title">Perfil de ${esc(profile.name)}</h2>
+      <div class="profile-layout"><div id="avatar-sample">${profilePreview(look.hero,look.frame)}</div>
+      <form><fieldset class="hero-picker"><legend>Retrato</legend><div class="hero-grid">
+      ${Object.entries(G.HEROES).map(([id,h])=>`<label class="hero-option"><input type="radio" name="portrait" value="${id}" ${id===look.hero?'checked':''}><span class="hero-face"><span class="hero-art" style="background-image:var(--portrait-${id})"></span><strong class="hero-caption">${esc(h.name)}</strong></span></label>`).join('')}
+      </div></fieldset><label>Marco <select name="frame"><option value="">Sin marco</option>${Object.keys(frameClips).filter(f=>look.collection.includes(f)).map(f=>`<option ${f===look.frame?'selected':''}>${f}</option>`).join('')}</select></label>
+      <button class="primary" type="submit">Guardar apariencia</button></form></div>
+      <p>${roll?'Última tirada: '+roll.dice.join(' + ')+' = '+(roll.dice[0]+roll.dice[1])+'. '+(roll.frame?'Marco '+roll.frame+'.':'Sin premio.'):'Tire dos dados para descubrir marcos.'}</p>
+      <button type="button" data-roll-frame>Tirar 2 dados</button>
+      <details><summary>Probabilidades por tirada</summary>${['ninguno',...Object.keys(frameClips)].map(f=>`<div>${f==='ninguno'?'Sin marco':f}: ${counts[f]}/36</div>`).join('')}</details>
+      <p role="status">${message}</p><button data-home="open">Volver a Inicio</button>`;
+    const form = pane.querySelector('form');
+    form.onchange = () => {pane.querySelector('#avatar-sample').innerHTML=profilePreview(form.elements.portrait.value,form.elements.frame.value);};
+    async function submit(body) {
+      if (pane.dataset.busy) return;
+      pane.dataset.busy='1';
+      const selectedHero=form.elements.portrait.value, selectedFrame=form.elements.frame.value;
+      try {
+        const result=await request(body);
+        draw(result,body.action==='equip'?'Apariencia guardada.':'Tirada guardada.');
+        if (body.action==='roll' && pane.isConnected) {
+          const next=pane.querySelector('form');
+          next.elements.portrait.value=selectedHero;
+          next.elements.frame.value=selectedFrame;
+          next.onchange();
+        }
+      } catch(err) { pane.querySelector('[role=status]').textContent=err.message; }
+      finally { delete pane.dataset.busy; }
+    }
+    form.onsubmit=e=>{e.preventDefault();submit({action:'equip',hero:form.elements.portrait.value,frame:form.elements.frame.value||null});};
+    pane.querySelector('[data-roll-frame]').onclick=()=>submit({action:'roll'});
+  }
+  try { draw(await request()); } catch(err) { pane.querySelector('[role=status]').textContent=err.message; }
+}
 const scheduleFromBoard = scheduleAI;
 scheduleAI = function() { if (!homeDialog.open) scheduleFromBoard(); };
 let homeMode = null;
@@ -537,6 +558,7 @@ document.addEventListener('click', async event => {
   if (!button) return;
   const action = button.dataset.home;
   if (action === 'open') return showHome();
+  if (action === 'profile') return openPortraitProfile();
   if (action === 'signin' || action === 'register') {
     const register = action === 'register';
     const label = register ? 'Crear cuenta' : 'Iniciar sesión';

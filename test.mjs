@@ -155,6 +155,14 @@ test('salas de Orvendral, turnos, privacidad PvP y reconexión tras reiniciar', 
     const resumed = await (await account('signin',{username:profile.name,password:'prueba-usuarios'})).json();
     assert.equal(resumed.lastSeat.token,[privateRoom,joined][i].token);
   }
+  const draw = await (await profileRequest('/api/profile',accounts[0],{action:'roll'})).json();
+  assert.deepEqual(draw.counts,{ninguno:16,gris:8,azul:6,violeta:3,cobre:2,dorado:1});
+  assert.equal(draw.look.lastRoll.dice.length,2);
+  assert.equal((await profileRequest('/api/profile',accounts[0],{action:'equip',hero:'eren',frame:draw.look.lastRoll.frame})).status,200);
+  const getLook = async account => (await (await fetch(origin+'/api/profile',{headers:{'X-Orvendral-Session':account.key}})).json()).look;
+  assert.equal((await getLook(accounts[0])).hero,'eren');
+  assert.equal((await getLook(accounts[1])).hero,'nahala');
+  assert.equal((await profileRequest('/api/profile',accounts[1],{action:'equip',hero:'eren',frame:'dorado'})).status,400);
   assert.equal((await profileRequest('/api/account/logout',accounts[1],{})).status,200);
   assert.equal((await profileRequest('/api/rooms',accounts[1],{mode:'pve',hero:'sira'})).status,401);
 

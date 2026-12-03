@@ -48,6 +48,8 @@ Comparta el código de sala o use **Copiar invitación**. Para reconectar, use e
 
 ## 2 contra 2
 
-Seleccione **2 contra 2** en el segundo paso de la partida local o en el menú de creación de salas. En línea se necesitan cuatro personas. Los puestos 1 y 3 integran el equipo A y los puestos 2 y 4, el B. Cada héroe deposita los núcleos en su propia base. Los dos compañeros suman sus núcleos y sus torres destruidas: gana la primera pareja con tres núcleos o dos torres enemigas destruidas.El mismo navegador recupera automáticamente el último asiento mientras conserve su acceso. Para volver desde otro dispositivo, entre una vez en su sala, abra el botón **Sala** y elija **Guardar mi asiento con una cuenta**. Elija un nombre de usuario y una contraseña de al menos ocho caracteres. Después puede usar **Jugar en línea → Iniciar sesión y volver a mi sala**. Cada cuenta recupera el último asiento que vinculó. En dispositivos compartidos use **Salir de la sala en este dispositivo** después de vincular su cuenta.
+Seleccione **2 contra 2** en el segundo paso de la partida local o en el menú de creación de salas. En línea se necesitan cuatro personas. Los puestos 1 y 3 integran el equipo A y los puestos 2 y 4, el B. Cada héroe deposita los núcleos en su propia base. Los dos compañeros suman sus núcleos y sus torres destruidas: gana la primera pareja con tres núcleos o dos torres enemigas destruidas.
 
-El alojamiento debe servir el juego por HTTPS y conservar todo el directorio `ORVENDRAL_DATA_DIR`, incluidas las cuentas y las partidas, entre despliegues.
+## Perfil
+
+Desde Inicio, cree una cuenta o inicie sesión y abra Mi perfil. Elija un retrato, tire dos dados para desbloquear marcos y use Guardar apariencia para equipar su combinación. Las salas utilizan la cuenta de Inicio. Conserve el directorio de datos al desplegar actualizaciones.

@@ -10,6 +10,7 @@ import { applyAction, activeSeat } from './actions.mjs';
 
 const files = new Map([
   ['/', [readFileSync(new URL('./index.html', import.meta.url)), 'text/html; charset=utf-8']],
+  ['/marcos.webp', [readFileSync(new URL('./marcos.webp', import.meta.url)), 'image/webp']],
   ['/online.js', [readFileSync(new URL('./online.js', import.meta.url)), 'text/javascript; charset=utf-8']]
 ]);
 const engineScripts = [...files.get('/')[0].toString().matchAll(/<script>([\s\S]*?)<\/script>/g)];
@@ -48,6 +49,39 @@ function rememberProfileRoom(session, room, seat) {
   const record = JSON.parse(readFileSync(path,'utf8'));
   writeFileSync(path+'.tmp',JSON.stringify({...record, code:room.code, seat}),{mode:0o600});
   renameSync(path+'.tmp',path);
+}
+// Las tres sumas centrales quedan vacías. Los dos extremos distinguen violeta y dorado.
+const frameBySum = [null,null,'violeta','cobre','azul','gris',null,null,null,'gris','azul','violeta','dorado'];
+const frameCounts = {};
+for (let first=1; first<=6; first++) {
+  for (let second=1; second<=6; second++) {
+    const key = frameBySum[first+second] || 'ninguno';
+    frameCounts[key] = (frameCounts[key] || 0) + 1;
+  }
+}
+
+async function managePortrait(req,res) {
+  const session = profileSession(req);
+  if (!session) throw new RequestError(401,'Inicie sesión desde Inicio.');
+  const body = req.method === 'POST' ? await readBody(req) : null;
+  const path = resolve(accounts,session.id+'.json');
+  const record = JSON.parse(readFileSync(path,'utf8'));
+  const look = record.look || {hero:'nahala',frame:null,collection:[],lastRoll:null};
+  if (body) {
+    if (body.action === 'roll') {
+      const dice = [randomInt(1,7),randomInt(1,7)];
+      const frame = frameBySum[dice[0]+dice[1]];
+      look.lastRoll = {dice,frame};
+      if (frame && !look.collection.includes(frame)) look.collection.push(frame);
+    } else if (body.action === 'equip' && Object.hasOwn(G.HEROES,body.hero)
+               && (body.frame === null || look.collection.includes(body.frame))) {
+      look.hero = body.hero;
+      look.frame = body.frame;
+    } else throw new RequestError(400,'Seleccione un retrato y un marco obtenido.');
+    writeFileSync(path+'.tmp',JSON.stringify({...record,look}),{mode:0o600});
+    renameSync(path+'.tmp',path);
+  }
+  return send(res,200,{look,counts:frameCounts});
 }
 const attempts = new Map();
 setInterval(() => {
@@ -105,7 +139,7 @@ async function accessAccount(req, res, operation) {
       throw new RequestError(409, 'Este asiento ya pertenece a otra cuenta.');
     if (room.members.some((m,i) => i !== seat && m.account === accountId))
       throw new RequestError(409, 'Esta cuenta ya tiene otro asiento en esta sala.');
-    const next = JSON.stringify({salt, hash:hash.toString('hex'), code:room.code, seat});
+    const next = JSON.stringify({...record, salt, hash:hash.toString('hex'), code:room.code, seat});
     if (record) {
       writeFileSync(path+'.tmp', next, {mode:0o600});
       renameSync(path+'.tmp', path);
@@ -251,6 +285,7 @@ const server = createServer(async (req, res) => {
       sessions.delete(req.headers['x-orvendral-session']);
       return send(res,200,{ok:true});
     }
+    if (url.pathname === '/api/profile' && ['GET','POST'].includes(req.method)) return await managePortrait(req,res);
     const accountRoute = /^\/api\/account\/(link|login|signin|register)$/.exec(url.pathname);
     if (req.method === 'POST' && accountRoute) return await accessAccount(req,res,accountRoute[1]);
     const route = /^\/api\/rooms(?:\/([A-F0-9]{10})(?:\/(join|start|action))?)?$/.exec(url.pathname);

@@ -1,6 +1,6 @@
 # Orvendral Online
 
-Esta carpeta contiene la versión 0.55 de **Orvendral: La primera expedición**, integrada con salas multijugador, modo PvE y PvP, tutorial animado y tres tipos de mazmorra. Las salas aceptan de dos a cuatro jugadores; cada uno juega desde su propio dispositivo con un héroe diferente.
+Esta carpeta contiene la versión 0.56 de **Orvendral: La primera expedición**, integrada con salas multijugador, modo PvE y PvP, tutorial animado y tres tipos de mazmorra. Las salas aceptan de dos a cuatro jugadores; cada uno juega desde su propio dispositivo con un héroe diferente.
 
 ## Probar en una computadora
 

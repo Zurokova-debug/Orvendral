@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -74,8 +74,12 @@ test('salas de Orvendral, turnos, privacidad PvP y reconexión tras reiniciar', 
   await action(host.token, 'move', { id: '3,0' });
   await action(host.token, 'end');
   assert.equal(room.state.active, 1);
+  // Prepare un encuentro en el corredor ya explorado por el anfitrión.
+  const savePath = join(dir, host.code + '.json');
+  const fixture = JSON.parse(await readFile(savePath, 'utf8'));
+  fixture.state.players[1].pos = '2,0';
+  await writeFile(savePath, JSON.stringify(fixture));
   await action(guest.token, 'roll');
-  await action(guest.token, 'move', { id: '4,0' });
   await action(guest.token, 'move', { id: '3,0' });
   assert.equal(room.state.battle.phase, 'offense');
   await action(guest.token, 'pv-ready');
@@ -108,6 +112,10 @@ test('salas de Orvendral, turnos, privacidad PvP y reconexión tras reiniciar', 
   await http(pve + '/join', null, { name: 'Quinto', hero: 'valerah' }, 409);
   const begun = await http(pve + '/start', expedition.token, {});
   assert.equal(begun.state.players.length, 4);
+  const pveSave = join(dir, expedition.code + '.json');
+  const craftingFixture = JSON.parse(await readFile(pveSave, 'utf8'));
+  craftingFixture.state.players[0].inv = [];
+  await writeFile(pveSave, JSON.stringify(craftingFixture));
   const crafted = await http(pve + '/action', expedition.token, { action: 'craft', revision: begun.revision, items: [] });
   const synced = await http(pve, second.token);
   assert.equal(synced.revision, crafted.revision);

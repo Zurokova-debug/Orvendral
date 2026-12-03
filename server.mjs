@@ -10,6 +10,7 @@ import { applyAction, activeSeat } from './actions.mjs';
 
 const files = new Map([
   ['/', [readFileSync(new URL('./index.html', import.meta.url)), 'text/html; charset=utf-8']],
+  ['/orvendral-inicio.gif', [readFileSync(new URL('./orvendral-inicio.gif', import.meta.url)), 'image/gif']],
   ['/marcos.webp', [readFileSync(new URL('./marcos.webp', import.meta.url)), 'image/webp']],
   ['/online.js', [readFileSync(new URL('./online.js', import.meta.url)), 'text/javascript; charset=utf-8']]
 ]);

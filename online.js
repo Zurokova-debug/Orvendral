@@ -471,13 +471,16 @@ homeDialog.id = 'orvendral-home';
 homeDialog.setAttribute('aria-labelledby','home-title');
 document.body.append(homeDialog);
 
+let homeIntroShown = false;
 function showHome() {
   if (onlinePanel.open) onlinePanel.close();
   clearTimeout(aiTimer);
   const local = onlineSession ? onlineLocalState : state;
   const code = onlineSession?.code || lastRoomCode();
   const resumeRoom = roomCodePattern.test(code) && (onlineSession || storedSeat(code));
-  homeDialog.innerHTML = `<div class="home-banner"><img alt="Orvendral" src="${coverLogo}"></div>
+  homeDialog.innerHTML = `<div class="home-banner"><picture>
+    ${homeIntroShown ? '' : '<source media="(prefers-reduced-motion: no-preference)" srcset="/orvendral-inicio.gif">'}
+    <img alt="Orvendral" src="${coverLogo}"></picture></div>
     <h2 id="home-title">Menú principal</h2>
     <div class="home-links">${profile
       ? `<strong>${esc(profile.name)}</strong><button data-home="profile">Mi perfil</button><button data-home="signout">Cerrar sesión</button>`
@@ -492,6 +495,7 @@ function showHome() {
       ${resumeRoom?'<button class="primary" data-home="resume-room">Volver a mi sala</button>':''}
       <button class="ghost" data-home="tutorial">Tutorial animado</button>
     </div><p role="status"></p>`;
+  homeIntroShown = true;
   homeDialog.querySelector('.home-banner').style.backgroundImage = `linear-gradient(#101a1480,#101a14bf),url("${coverArt}")`;
   if (!homeDialog.open) homeDialog.showModal();
 }

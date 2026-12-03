@@ -309,6 +309,11 @@ button:not(.tile):not(.creature-info-button):not(.primary):not(.selected):not(.c
 .hero-option input:focus-visible+.hero-face{outline:3px solid white;outline-offset:2px}
 .hero-option input:disabled+.hero-face{opacity:.5}
 </style><style>
+.profile-slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:10px;margin:16px 0}
+.profile-slot{border:1px solid #635a43;border-radius:8px;padding:12px;text-align:left}
+.profile-slot h3{font-size:1rem;margin:0}
+.profile-slot p{margin:6px 0}
+.profile-slot small{color:#d2c3a5}
 .profile-layout{display:grid;grid-template-columns:minmax(110px,1fr) minmax(0,2.6fr);gap:14px;align-items:start}
 .avatar-preview{position:relative;aspect-ratio:0.54;isolation:isolate;background:#030504;overflow:hidden;border-radius:6px}
 .avatar-preview img{position:absolute;inset:11% 10%;width:80%;height:78%;object-fit:cover;object-position:center 24%}

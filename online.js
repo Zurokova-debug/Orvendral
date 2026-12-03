@@ -495,6 +495,15 @@ function showHome() {
   homeDialog.querySelector('.home-banner').style.backgroundImage = `linear-gradient(#101a1480,#101a14bf),url("${coverArt}")`;
   if (!homeDialog.open) homeDialog.showModal();
 }
+const rollPercent = new Intl.NumberFormat('es-AR', {
+  style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2
+});
+const profileSlots = [
+  ['Fondos de perfil', 'Paisajes, ciudades, bosques, castillos y cielos de otros mundos.', 'Sin fondo'],
+  ['Ornamentos adicionales', 'Alas, coronas, aureolas, cadenas y cristales para acompañar el retrato.', 'Sin ornamento'],
+  ['Placas de nombre', 'Diseños para presentar el nombre, el título, el nivel y el rango del jugador.', 'Sin placa'],
+  ['Insignias y emblemas', 'Medallas, escudos y trofeos para mostrar los logros del jugador.', 'Sin insignias']
+];
 function frameLabel(design) {
   return design.name + ' (' + design.tier + ')';
 }
@@ -533,15 +542,21 @@ async function openPortraitProfile() {
   function draw({look,catalog,counts,clock},message='') {
     if (!pane.isConnected) return;
     const roll = look.lastRoll;
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
     pane.innerHTML = `<h2 id="home-title">Perfil de ${esc(profile.name)}</h2>
       <div class="profile-layout"><div id="avatar-sample">${profilePreview(look.hero,catalog[look.frame])}</div>
       <form><fieldset class="hero-picker"><legend>Retrato</legend><div class="hero-grid">
       ${Object.entries(G.HEROES).map(([id,h])=>`<label class="hero-option"><input type="radio" name="portrait" value="${id}" ${id===look.hero?'checked':''}><span class="hero-face"><span class="hero-art" style="background-image:var(--portrait-${id})"></span><strong class="hero-caption">${esc(h.name)}</strong></span></label>`).join('')}
-      </div></fieldset><label>Marco <select name="frame"><option value="">Sin marco</option>${look.collection.filter(f=>catalog[f]).map(f=>`<option value="${f}" ${f===look.frame?'selected':''}>${esc(frameLabel(catalog[f]))}</option>`).join('')}</select></label>
+      </div></fieldset><label>Marcos de perfil <select name="frame"><option value="">Sin marco</option>${look.collection.filter(f=>catalog[f]).map(f=>`<option value="${f}" ${f===look.frame?'selected':''}>${esc(frameLabel(catalog[f]))}</option>`).join('')}</select></label>
       <button class="primary" type="submit">Guardar apariencia</button></form></div>
       <p>${roll?'Última tirada: '+roll.dice.join(' + ')+' = '+(roll.dice[0]+roll.dice[1])+'. '+(roll.frame?'Marco '+esc(frameLabel(catalog[roll.frame]))+'.':'Sin premio.'):'Tire dos dados para descubrir marcos.'}</p>
       <p data-frame-time></p><button type="button" data-roll-frame>Tirar 2 dados</button>
-      <details><summary>Probabilidades por tirada</summary>${['ninguno','gris','azul','violeta','cobre','dorado'].map(f=>`<div>${f==='ninguno'?'Sin marco':f}: ${counts[f]}/36</div>`).join('')}</details>
+      <details><summary>Probabilidades por tirada</summary>${['ninguno','gris','azul','violeta','cobre','dorado'].map(f=>`<div>${f==='ninguno'?'Sin marco':f}: ${rollPercent.format(counts[f] / total)}</div>`).join('')}</details>
+      <section aria-label="Otras configuraciones del perfil" class="profile-slots">
+        ${profileSlots.map(([title, description, empty]) => `<div class="profile-slot">
+          <h3>${title}</h3><p>${description}</p><small>${empty} · Espacio reservado</small>
+        </div>`).join('')}
+      </section>
       <p role="status">${message}</p><button data-home="open">Volver a Inicio</button>`;
     updateClock(clock);
     const form = pane.querySelector('form');
